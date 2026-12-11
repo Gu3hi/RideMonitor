@@ -204,6 +204,14 @@ class AndroidNinebotStreamer(private val appContext: Context) {
     private var windowPeakRttMs: Double = 0.0
     private var lastKeyframeTime: Double = Double.NEGATIVE_INFINITY
     private var framesSinceLastKeyframe: Int = 0
+    // P3 keyframe scheduling: rolling frame-size window that detects a high-motion burst, plus the
+    // bounded deferral counter that moves (never adds) a scheduled IDR off that burst.
+    private val recentFrameByteSamples = ArrayList<Int>(128)
+    private var lastEncodedFrameBytes: Int = 0
+    private var keyframeDeferralCount: Int = 0
+    private var keyframeDeferrals: Long = 0L
+    private val recentFrameByteWindow = 120
+    private val renderMsSamples = ArrayList<Double>(128)
     private var pendingLossRecoveryIDR: Boolean = false
     private var lastJpegSendTime: Double = Double.NEGATIVE_INFINITY
     private var lastJpegBackoffUntil: Double = Double.NEGATIVE_INFINITY
@@ -1722,8 +1730,41 @@ class AndroidNinebotStreamer(private val appContext: Context) {
             }
             return elapsed >= 1.0 && framesSinceLastKeyframe >= 2
         }
-        if (pendingLossRecoveryIDR && elapsed >= 0.8) return true
-        return elapsed >= 1.5 && framesSinceLastKeyframe >= 3
+        if (pendingLossRecoveryIDR && elapsed >= 0.8) {
+            keyframeDeferralCount = 0
+            return true
+        }
+        val scheduledDue = elapsed >= 1.5 && framesSinceLastKeyframe >= 3
+        if (!scheduledDue) return false
+        // P3 — move the scheduled IDR off a high-motion burst instead of stacking on it.
+        // Bounded to 8 frames (~0.53 s at 15 FPS) so the GOP can never run away.
+        if (keyframeDeferralCount < 8 && shouldDeferIDROnBusyFrame()) {
+            keyframeDeferralCount += 1
+            keyframeDeferrals += 1
+            synchronized(lock) { currentStats = currentStats.copy(keyframeDeferrals = keyframeDeferrals) }
+            return false
+        }
+        keyframeDeferralCount = 0
+        return true
+    }
+
+    /** True when the last encoded frame is much fatter than the rolling median (screen mid-burst). */
+    private fun shouldDeferIDROnBusyFrame(): Boolean {
+        if (lastEncodedFrameBytes <= 0 || recentFrameByteSamples.size < 12) return false
+        val sorted = recentFrameByteSamples.sorted()
+        val median = sorted[sorted.size / 2]
+        return median > 0 && lastEncodedFrameBytes > (median * 3) / 2
+    }
+
+    /** Called by the app pipeline with the CPU time spent rendering the frame about to be submitted. */
+    fun noteRenderMs(ms: Double) {
+        if (!ms.isFinite() || ms < 0.0) return
+        synchronized(lock) {
+            renderMsSamples.add(ms)
+            while (renderMsSamples.size > 120) {
+                renderMsSamples.removeAt(0)
+            }
+        }
     }
 
     private fun refreshConnectionStateOnWorker(now: Double) {
@@ -2121,6 +2162,13 @@ class AndroidNinebotStreamer(private val appContext: Context) {
         var summaryLine: String? = null
         var measuredKbps: Double? = null
 
+        val frameByteValue = frameBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        lastEncodedFrameBytes = frameByteValue
+        recentFrameByteSamples.add(frameByteValue)
+        while (recentFrameByteSamples.size > recentFrameByteWindow) {
+            recentFrameByteSamples.removeAt(0)
+        }
+
         synchronized(lock) {
             var updated = currentStats.copy(
                 framesSent = currentStats.framesSent + 1,
@@ -2136,10 +2184,39 @@ class AndroidNinebotStreamer(private val appContext: Context) {
                 val fpsNow = windowFrames.toDouble() / elapsed
                 val kbpsNow = (windowBytes.toDouble() * 8.0 / 1000.0) / elapsed
                 measuredKbps = kbpsNow
+                val bytesP50: Int
+                val bytesP95: Int
+                val bytesMax: Int
+                if (recentFrameByteSamples.isEmpty()) {
+                    bytesP50 = updated.frameBytesP50
+                    bytesP95 = updated.frameBytesP95
+                    bytesMax = updated.frameBytesMax
+                } else {
+                    val sortedBytes = recentFrameByteSamples.sorted()
+                    bytesP50 = sortedBytes[sortedBytes.size / 2]
+                    bytesP95 = sortedBytes[minOf(sortedBytes.size - 1, ((sortedBytes.size - 1) * 0.95).toInt())]
+                    bytesMax = sortedBytes[sortedBytes.size - 1]
+                }
+                val renderP50: Double
+                val renderP95: Double
+                if (renderMsSamples.isEmpty()) {
+                    renderP50 = updated.renderMsP50
+                    renderP95 = updated.renderMsP95
+                } else {
+                    val sortedMs = renderMsSamples.sorted()
+                    renderP50 = sortedMs[sortedMs.size / 2]
+                    renderP95 = sortedMs[minOf(sortedMs.size - 1, ((sortedMs.size - 1) * 0.95).toInt())]
+                }
                 updated = updated.copy(
                     currentFps = fpsNow,
                     currentKbps = kbpsNow,
-                    currentRttMs = smoothedRttMs
+                    currentRttMs = smoothedRttMs,
+                    frameBytesP50 = bytesP50,
+                    frameBytesP95 = bytesP95,
+                    frameBytesMax = bytesMax,
+                    renderMsP50 = renderP50,
+                    renderMsP95 = renderP95,
+                    keyframeDeferrals = keyframeDeferrals
                 )
                 statsWindowStart = now
                 windowFrames = 0
@@ -2167,6 +2244,18 @@ class AndroidNinebotStreamer(private val appContext: Context) {
                         updated.packetsSent,
                         if (updated.isConnected) "正常" else "未回应"
                     )
+                    val distLine = String.format(
+                        Locale.US,
+                        "帧分布[%s]：帧字节 p50 %.1fKB / p95 %.1fKB / 峰值 %.1fKB | 渲染 p50 %.1fms / p95 %.1fms | IDR 推迟 %d 次",
+                        activeModel.shortBadge,
+                        bytesP50.toDouble() / 1024.0,
+                        bytesP95.toDouble() / 1024.0,
+                        bytesMax.toDouble() / 1024.0,
+                        renderP50,
+                        renderP95,
+                        keyframeDeferrals
+                    )
+                    summaryLine = (summaryLine ?: "") + "\n" + distLine
                 }
             }
             currentStats = updated

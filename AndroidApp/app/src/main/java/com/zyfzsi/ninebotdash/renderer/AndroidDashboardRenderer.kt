@@ -87,6 +87,10 @@ class AndroidDashboardRenderer(
     private var spriteAssetIndex: Map<String, String>? = null
     private val missingSprites = HashSet<String>()
     private var bitmap: Bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
+
+    /** CPU time of the most recent frame (ms), measured around the theme draw (fed to stream stats). */
+    var lastRenderMs: Double = 0.0
+        private set
     private var rawCanvas: Canvas = Canvas(bitmap)
     private var mechaTypefaceLoaded: Boolean = false
     private var mechaTypeface: Typeface? = null
@@ -273,6 +277,20 @@ class AndroidDashboardRenderer(
         theme: DashboardTheme,
         screenProfile: DashScreenProfile = DashScreenProfile.FIVE_INCH,
         drawKeepoutGuides: Boolean = false
+    ): Bitmap {
+        val renderStartNanos = System.nanoTime()
+        try {
+            return renderFrameMeasured(snapshot, theme, screenProfile, drawKeepoutGuides)
+        } finally {
+            lastRenderMs = (System.nanoTime() - renderStartNanos) / 1_000_000.0
+        }
+    }
+
+    private fun renderFrameMeasured(
+        snapshot: TelemetrySnapshot,
+        theme: DashboardTheme,
+        screenProfile: DashScreenProfile,
+        drawKeepoutGuides: Boolean
     ): Bitmap {
         val logicalW = max(64, screenProfile.width.roundToInt())
         val logicalH = max(64, screenProfile.height.roundToInt())

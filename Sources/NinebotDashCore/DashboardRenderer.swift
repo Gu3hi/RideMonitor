@@ -80,6 +80,42 @@ public final class DashboardRenderer {
     public var nitroEffectOverride: NitroEffectOverride? = nil
     public var hotThemeStore: HotThemeStore? = nil
 
+    // MARK: - P0 frame-path caches (remove per-frame allocations & resampling)
+
+    private struct GradientKey: Hashable {
+        let colors: [UInt32]
+        let locations: [Int32]
+    }
+
+    private struct ScaledImageKey: Hashable {
+        let name: String
+        let width: Int
+        let height: Int
+    }
+
+    private static let cgColorCacheLimit = 1024
+    private static let cgGradientCacheLimit = 256
+    private static let scaledImageCacheByteLimit = 24 * 1024 * 1024
+
+    /// `CGColor` objects are re-created on every draw call in the un-cached path (hundreds of
+    /// allocations per frame across 19 radial glows / gradient stops). Keyed by packed 8-bit RGBA.
+    private var cgColorCache: [UInt32: CGColor] = [:]
+    /// Gradients are immutable and fully described by (stops, locations); safe to reuse across frames.
+    private var cgGradientCache: [GradientKey: CGGradient] = [:]
+    /// Bitmaps scaled once to their real device-pixel size, then blitted 1:1 instead of being
+    /// re-resampled with `.high` interpolation on every frame (live2D sprites, wallpaper photos).
+    private var scaledImageCache: [ScaledImageKey: CGImage] = [:]
+    private var scaledImageCacheBytes = 0
+
+    // MARK: - Render timing instrumentation
+
+    private static let renderMsRingSize = 240
+    private var renderMsRing: [Double] = Array(repeating: 0.0, count: renderMsRingSize)
+    private var renderMsCount = 0
+    private var renderMsWriteIndex = 0
+    /// CPU time of the most recent frame (seconds), measured around the theme draw.
+    public private(set) var lastRenderMs: Double = 0.0
+
     public init(
         spriteCacheByteLimit: Int = DashboardRenderer.defaultSpriteCacheByteLimit,
         hotThemeStore: HotThemeStore? = nil
@@ -90,6 +126,111 @@ public final class DashboardRenderer {
         if let pool = Self.createPool(width: Self.width, height: Self.height) {
             pixelBufferPools[defaultKey] = pool
         }
+    }
+
+    // MARK: - P0 cache accessors (shared across the per-frame `CoreGraphicsDashCanvas`)
+
+    /// Packs a theme color into a stable 8-bit RGBA key so identical colors reuse one `CGColor`.
+    @inline(__always)
+    private static func packedColorKey(_ c: DashColor) -> UInt32 {
+        let r = UInt32(max(0.0, dMin(255.0, c.r.rounded())))
+        let g = UInt32(max(0.0, dMin(255.0, c.g.rounded())))
+        let b = UInt32(max(0.0, dMin(255.0, c.b.rounded())))
+        let a = UInt32(max(0.0, dMin(255.0, (c.a * 255.0).rounded())))
+        return (r << 24) | (g << 16) | (b << 8) | a
+    }
+
+    func cachedCGColor(_ c: DashColor, colorSpace: CGColorSpace) -> CGColor {
+        let key = Self.packedColorKey(c)
+        if let hit = cgColorCache[key] { return hit }
+        let made = CGColor(colorSpace: colorSpace, components: [
+            CGFloat(dClamp(c.r, 0.0, 255.0) / 255.0),
+            CGFloat(dClamp(c.g, 0.0, 255.0) / 255.0),
+            CGFloat(dClamp(c.b, 0.0, 255.0) / 255.0),
+            CGFloat(dClamp(c.a, 0.0, 1.0))
+        ]) ?? CGColor(gray: 0.0, alpha: 1.0)
+        if cgColorCache.count >= Self.cgColorCacheLimit {
+            cgColorCache.removeAll(keepingCapacity: true)
+        }
+        cgColorCache[key] = made
+        return made
+    }
+
+    func cachedGradient(colors: [DashColor], locations: [Double]?, colorSpace: CGColorSpace) -> CGGradient? {
+        var colorKeys: [UInt32] = []
+        colorKeys.reserveCapacity(colors.count)
+        for c in colors { colorKeys.append(Self.packedColorKey(c)) }
+        var locationKeys: [Int32] = []
+        if let locations {
+            locationKeys.reserveCapacity(locations.count)
+            for l in locations { locationKeys.append(Int32((l * 1000.0).rounded())) }
+        }
+        let key = GradientKey(colors: colorKeys, locations: locationKeys)
+        if let hit = cgGradientCache[key] { return hit }
+
+        let cgColors = colors.map { cachedCGColor($0, colorSpace: colorSpace) } as CFArray
+        let grad: CGGradient?
+        if let locations {
+            grad = CGGradient(colorsSpace: colorSpace, colors: cgColors, locations: locations.map { CGFloat($0) })
+        } else {
+            grad = CGGradient(colorsSpace: colorSpace, colors: cgColors, locations: nil)
+        }
+        guard let grad else { return nil }
+        if cgGradientCache.count >= Self.cgGradientCacheLimit {
+            cgGradientCache.removeAll(keepingCapacity: true)
+        }
+        cgGradientCache[key] = grad
+        return grad
+    }
+
+    /// Returns `image` scaled once to its true device-pixel footprint; identity when already 1:1
+    /// (the 848x480 panel path), so this is a pure win on HiDPI phone / ZEEHO viewports only.
+    func cachedScaledImage(name: String, image: CGImage, targetWidthPx: Int, targetHeightPx: Int) -> (image: CGImage, scaled: Bool) {
+        guard targetWidthPx > 0, targetHeightPx > 0 else { return (image, false) }
+        if abs(image.width - targetWidthPx) <= 1, abs(image.height - targetHeightPx) <= 1 {
+            return (image, false)
+        }
+        let key = ScaledImageKey(name: name, width: targetWidthPx, height: targetHeightPx)
+        if let hit = scaledImageCache[key] { return (hit, true) }
+        let bytes = targetWidthPx * targetHeightPx * 4
+        guard bytes > 0, bytes < Self.scaledImageCacheByteLimit else { return (image, false) }
+        guard let scaledCtx = CGContext(
+            data: nil,
+            width: targetWidthPx,
+            height: targetHeightPx,
+            bitsPerComponent: 8,
+            bytesPerRow: targetWidthPx * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return (image, false) }
+        scaledCtx.interpolationQuality = .high
+        scaledCtx.draw(image, in: CGRect(x: 0, y: 0, width: targetWidthPx, height: targetHeightPx))
+        guard let scaled = scaledCtx.makeImage() else { return (image, false) }
+        if scaledImageCacheBytes + bytes > Self.scaledImageCacheByteLimit {
+            scaledImageCache.removeAll(keepingCapacity: true)
+            scaledImageCacheBytes = 0
+        }
+        scaledImageCache[key] = scaled
+        scaledImageCacheBytes += bytes
+        return (scaled, true)
+    }
+
+    // MARK: - Render timing
+
+    public func recordRenderMs(_ ms: Double) {
+        lastRenderMs = ms
+        renderMsRing[renderMsWriteIndex] = ms
+        renderMsWriteIndex = (renderMsWriteIndex + 1) % Self.renderMsRingSize
+        if renderMsCount < Self.renderMsRingSize { renderMsCount += 1 }
+    }
+
+    /// Rolling p50 / p95 / max of per-frame CPU render time (milliseconds).
+    public func renderTimingStats() -> (p50: Double, p95: Double, maxMs: Double, samples: Int) {
+        guard renderMsCount > 0 else { return (0.0, 0.0, 0.0, 0) }
+        var values = Array(renderMsRing.prefix(renderMsCount))
+        values.sort()
+        let p95Index = min(values.count - 1, Int(Double(values.count - 1) * 0.95))
+        return (values[values.count / 2], values[p95Index], values[values.count - 1], values.count)
     }
 
     /// Current estimated byte size of decoded theme sprites held in this renderer's LRU cache.
@@ -208,6 +349,8 @@ public final class DashboardRenderer {
         screenProfile: DashScreenProfile,
         drawKeepoutGuides: Bool
     ) -> CVPixelBuffer? {
+        let renderStartUptime = CFAbsoluteTimeGetCurrent()
+        defer { recordRenderMs((CFAbsoluteTimeGetCurrent() - renderStartUptime) * 1000.0) }
         guard let store = hotThemeStore, let installed = store.installedTheme(for: installId) else {
             return renderPixelBuffer(
                 snapshot: snapshot,
@@ -406,6 +549,8 @@ public final class DashboardRenderer {
         screenProfile: DashScreenProfile = .fiveInch,
         drawKeepoutGuides: Bool = false
     ) -> CVPixelBuffer? {
+        let renderStartUptime = CFAbsoluteTimeGetCurrent()
+        defer { recordRenderMs((CFAbsoluteTimeGetCurrent() - renderStartUptime) * 1000.0) }
         let logicalW = max(64, Int(screenProfile.width.rounded()))
         let logicalH = max(64, Int(screenProfile.height.rounded()))
         let renderW = screenProfile.backingPixelWidth
@@ -968,11 +1113,19 @@ private final class CoreGraphicsDashCanvas: DashCanvas {
         )
         ctx.saveGState()
         ctx.clip(to: cgRect(rect))
-        ctx.interpolationQuality = .high
+        // A full-screen photo re-sampled at `.high` on every frame is one of the most expensive
+        // per-frame ops; bake it once to the exact destination pixel size and blit 1:1 afterwards.
+        let scaledWp = fontProvider.cachedScaledImage(
+            name: "wallpaper#\(UInt(bitPattern: ObjectIdentifier(img)))",
+            image: img,
+            targetWidthPx: Int((dest.width * Double(shadowScale)).rounded()),
+            targetHeightPx: Int((dest.height * Double(shadowScale)).rounded())
+        )
+        ctx.interpolationQuality = scaledWp.scaled ? .none : .high
         // Flip local Y inside the flipped top-left-origin CGContext so CGImage draws right-side-up.
         ctx.translateBy(x: CGFloat(dest.x), y: CGFloat(dest.y + dest.height))
         ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(img, in: CGRect(x: 0, y: 0, width: CGFloat(dest.width), height: CGFloat(dest.height)))
+        ctx.draw(scaledWp.image, in: CGRect(x: 0, y: 0, width: CGFloat(dest.width), height: CGFloat(dest.height)))
         ctx.restoreGState()
     }
 
@@ -1158,15 +1311,7 @@ private final class CoreGraphicsDashCanvas: DashCanvas {
     }
 
     func fillLinearGradient(rect: DashRect, x1: Double, y1: Double, x2: Double, y2: Double, colors: [DashColor], locations: [Double]?) {
-        let cgColors = colors.map { cgColor($0) } as CFArray
-        let grad: CGGradient?
-        if let locations {
-            let locs = locations.map { CGFloat($0) }
-            grad = CGGradient(colorsSpace: colorSpace, colors: cgColors, locations: locs)
-        } else {
-            grad = CGGradient(colorsSpace: colorSpace, colors: cgColors, locations: nil)
-        }
-        guard let grad else { return }
+        guard let grad = fontProvider.cachedGradient(colors: colors, locations: locations, colorSpace: colorSpace) else { return }
         ctx.saveGState()
         ctx.clip(to: cgRect(rect))
         ctx.drawLinearGradient(
@@ -1183,9 +1328,7 @@ private final class CoreGraphicsDashCanvas: DashCanvas {
     }
 
     func drawRadialGradient(cx: Double, cy: Double, radius: Double, colors: [DashColor], locations: [Double]) {
-        let cgColors = colors.map { cgColor($0) } as CFArray
-        let locs = locations.map { CGFloat($0) }
-        guard let grad = CGGradient(colorsSpace: colorSpace, colors: cgColors, locations: locs) else { return }
+        guard let grad = fontProvider.cachedGradient(colors: colors, locations: locations, colorSpace: colorSpace) else { return }
         let center = CGPoint(x: cx, y: cy)
         ctx.saveGState()
         ctx.drawRadialGradient(grad, startCenter: center, startRadius: 0, endCenter: center, endRadius: CGFloat(radius), options: [])
@@ -1288,8 +1431,7 @@ private final class CoreGraphicsDashCanvas: DashCanvas {
         ctx.restoreGState()
 
         // Clipped glyph gradient pass
-        let cgColors = colors.map { cgColor($0) } as CFArray
-        guard let grad = CGGradient(colorsSpace: colorSpace, colors: cgColors, locations: nil) else { return }
+        guard let grad = fontProvider.cachedGradient(colors: colors, locations: nil, colorSpace: colorSpace) else { return }
         let glyphPath = CGMutablePath()
         for run in (CTLineGetGlyphRuns(line) as? [CTRun]) ?? [] {
             let count = CTRunGetGlyphCount(run)
@@ -1334,12 +1476,23 @@ private final class CoreGraphicsDashCanvas: DashCanvas {
     ) {
         guard alpha > 0.004, width > 0.0, height > 0.0,
               let img = fontProvider.loadImage(named: name) else { return }
+        // Blit a pre-scaled copy when the destination size differs from the source bitmap, so a
+        // per-frame `.high` resample of a large live2D plate never lands on the hot path.
+        let pxW = Int((width * scaleX * Double(shadowScale)).rounded())
+        let pxH = Int((height * scaleY * Double(shadowScale)).rounded())
+        let scaled = fontProvider.cachedScaledImage(
+            name: name,
+            image: img,
+            targetWidthPx: pxW,
+            targetHeightPx: pxH
+        )
+        let drawImage = scaled.image
         ctx.saveGState()
         ctx.setAlpha(CGFloat(dClamp(alpha, 0.0, 1.0)))
         if additive {
             ctx.setBlendMode(.plusLighter)
         }
-        ctx.interpolationQuality = .high
+        ctx.interpolationQuality = scaled.scaled ? .none : .high
         ctx.translateBy(x: CGFloat(cx), y: CGFloat(cy))
         if rotationDeg != 0.0 {
             ctx.rotate(by: CGFloat(rotationDeg * .pi / 180.0))
@@ -1352,16 +1505,16 @@ private final class CoreGraphicsDashCanvas: DashCanvas {
         // Flip local Y inside the flipped top-left-origin CGContext so CGImage draws right-side-up
         ctx.translateBy(x: CGFloat(x0), y: CGFloat(y0 + height))
         ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(img, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+        ctx.draw(drawImage, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
         ctx.restoreGState()
     }
 
     // MARK: - Conversions
 
     private func cgColor(_ c: DashColor) -> CGColor {
-        CGColor(colorSpace: colorSpace, components: [
-            CGFloat(c.r / 255.0), CGFloat(c.g / 255.0), CGFloat(c.b / 255.0), CGFloat(c.a)
-        ])!
+        // Cached on the long-lived renderer: called hundreds of times per frame, previously
+        // allocating a brand-new CGColor object on every single call.
+        fontProvider.cachedCGColor(c, colorSpace: colorSpace)
     }
 
     private func cgRect(_ r: DashRect) -> CGRect {
