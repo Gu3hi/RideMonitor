@@ -129,6 +129,7 @@ import com.zyfzsi.ninebotdash.core.hottheme.ThemeRegistryEntry
 import com.zyfzsi.ninebotdash.core.hottheme.ThemeSelection
 import com.zyfzsi.ninebotdash.core.telemetry.DashboardTheme
 import com.zyfzsi.ninebotdash.core.telemetry.TelemetrySnapshot
+import com.zyfzsi.ninebotdash.core.telemetry.dashboardDisplaySpeedKmh
 import com.zyfzsi.ninebotdash.core.telemetry.TelemetrySource
 import com.zyfzsi.ninebotdash.core.telemetry.ThemeFavorites
 import com.zyfzsi.ninebotdash.core.update.AppReleaseInfo
@@ -242,6 +243,7 @@ fun MainScreen(
                 availableHotThemeUpdates = state.availableHotThemeUpdates,
                 hotThemeChangeCounter = state.hotThemeChangeCounter,
                 currentDashboardModel = state.dashboardModel,
+                maxScaleKmh = state.maxScaleKmh,
                 wallpaperStore = runtime.wallpaperStore,
                 wallpaperThemeIdsWithImage = state.wallpaperThemeIdsWithImage,
                 wallpaperConfigsById = state.wallpaperConfigsById,
@@ -1363,14 +1365,14 @@ private fun LiveTelemetrySection(state: DashboardUiState) {
                 battery.voltageVolts != null -> String.format(Locale.US, "%.1f", battery.voltageVolts) to "V"
                 else -> "--" to "%"
             }
-            MetricTile("车速", d.speedKmh?.let { String.format(Locale.US, "%.1f", it) } ?: "--", Modifier.weight(1f), unit = "km/h", accent = DashColors.Cyan)
+            MetricTile("车速", d.speedKmh?.let { String.format(Locale.US, "%.1f", dashboardDisplaySpeedKmh(it, state.maxScaleKmh)) } ?: "--", Modifier.weight(1f), unit = "km/h", accent = DashColors.Cyan)
             MetricTile("功率", pv, Modifier.weight(1f), unit = pu)
             MetricTile(if (battery.isEstimated) "电量(估)" else "电量", bv, Modifier.weight(1f), unit = bu, accent = DashColors.Green)
             MetricTile("续航", rangeVal?.let { String.format(Locale.US, "%.1f", it) } ?: "--", Modifier.weight(1f), unit = "km")
         } else {
             val t = state.controllerTelemetry
             val (pv, pu) = splitPower(t.powerWatts)
-            MetricTile("车速", t.speedKmh?.let { String.format(Locale.US, "%.1f", it) } ?: "--", Modifier.weight(1f), unit = "km/h", accent = DashColors.Cyan)
+            MetricTile("车速", t.speedKmh?.let { String.format(Locale.US, "%.1f", dashboardDisplaySpeedKmh(it, state.maxScaleKmh)) } ?: "--", Modifier.weight(1f), unit = "km/h", accent = DashColors.Cyan)
             MetricTile("功率", pv, Modifier.weight(1f), unit = pu)
             MetricTile("电压", t.packVoltageVolts?.let { String.format(Locale.US, "%.1f", it) } ?: "--", Modifier.weight(1f), unit = "V", accent = DashColors.Green)
         }

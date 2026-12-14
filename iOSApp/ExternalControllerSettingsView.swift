@@ -274,7 +274,9 @@ struct ExternalControllerSettingsView: View {
                 let volt = t.packVoltageVolts.map { String(format: "%.1fV", $0) } ?? "--"
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let speed = t.freshSpeedKmh(at: ProcessInfo.processInfo.systemUptime, now: context.date)
-                    let spd = speed.map { String(format: "%.1f km/h", $0) } ?? "等待车速"
+                    let spd = speed.map {
+                        String(format: "%.1f km/h", dashboardDisplaySpeedKmh($0, maxScaleKmh: controller.maxScaleKmh))
+                    } ?? "等待车速"
                     VStack(alignment: .leading) {
                         Text("控制器 \(spd) | 功率 \(pwr) | 电压 \(volt)")
                         if cfg.kind == .bst {
