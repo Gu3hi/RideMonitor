@@ -116,11 +116,17 @@ private class RecordingDashCanvas(
 
 class FluxVmParityTest {
     @Test
-    fun dashboardSpeedLimitOnlyCapsCurrentSpeedIn25Mode() {
+    fun dashboardSpeedLimitCapsCurrentAndPeakSpeedIn25Mode() {
         val snapshot = TelemetrySnapshot(speedKmh = 47.0, maxSpeedKmh = 52.0, maxScaleKmh = 25.0)
         val display = snapshot.withDashboardSpeedLimit()
         assertEquals(25.0, display.speedKmh, 0.0)
-        assertEquals(52.0, display.maxSpeedKmh, 0.0)
+        assertEquals(25.0, display.maxSpeedKmh, 0.0)
+        assertEquals(52.0, snapshot.maxSpeedKmh, 0.0)
+        val peakOnly = snapshot.copy(speedKmh = 12.0).withDashboardSpeedLimit()
+        assertEquals(12.0, peakOnly.speedKmh, 0.0)
+        assertEquals(25.0, peakOnly.maxSpeedKmh, 0.0)
+        assertEquals(24.5, TelemetrySnapshot(maxSpeedKmh = 24.5, maxScaleKmh = 25.0).withDashboardSpeedLimit().maxSpeedKmh, 0.0)
+        assertEquals(52.0, snapshot.copy(maxScaleKmh = 60.0).withDashboardSpeedLimit().maxSpeedKmh, 0.0)
         assertEquals(47.0, snapshot.speedKmh, 0.0)
         assertEquals(24.5, snapshot.copy(speedKmh = 24.5).withDashboardSpeedLimit().speedKmh, 0.0)
         assertEquals(25.0, snapshot.copy(speedKmh = 25.0).withDashboardSpeedLimit().speedKmh, 0.0)

@@ -1424,9 +1424,10 @@ private final class CoreGraphicsDashCanvas: DashCanvas {
 extension TelemetrySnapshot {
     // Apply the cap to the render input only, including custom themes and the fallback HUD.
     func withDashboardSpeedLimit() -> Self {
-        guard maxScaleKmh == 25, speedKmh > maxScaleKmh else { return self }
+        guard maxScaleKmh == 25, speedKmh > maxScaleKmh || maxSpeedKmh > maxScaleKmh else { return self }
         var snapshot = self
-        snapshot.speedKmh = maxScaleKmh
+        snapshot.speedKmh = min(speedKmh, maxScaleKmh)
+        snapshot.maxSpeedKmh = min(maxSpeedKmh, maxScaleKmh)
         return snapshot
     }
 }

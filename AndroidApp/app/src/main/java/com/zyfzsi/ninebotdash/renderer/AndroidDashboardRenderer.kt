@@ -564,5 +564,9 @@ class AndroidDashboardRenderer(
 }
 
 // Apply the cap to the render input only, including custom themes and the fallback HUD.
-internal fun TelemetrySnapshot.withDashboardSpeedLimit(): TelemetrySnapshot =
-    if (maxScaleKmh == 25.0 && speedKmh > maxScaleKmh) copy(speedKmh = maxScaleKmh) else this
+internal fun TelemetrySnapshot.withDashboardSpeedLimit(): TelemetrySnapshot {
+    if (maxScaleKmh == 25.0 && (speedKmh > maxScaleKmh || maxSpeedKmh > maxScaleKmh)) {
+        return copy(speedKmh = speedKmh.coerceAtMost(maxScaleKmh), maxSpeedKmh = maxSpeedKmh.coerceAtMost(maxScaleKmh))
+    }
+    return this
+}

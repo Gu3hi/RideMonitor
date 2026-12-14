@@ -101,11 +101,17 @@ final class RecordingDashCanvas: DashCanvas {
 }
 
 final class SpeedScaleRenderingTests: XCTestCase {
-    func testDashboardSpeedLimitOnlyCapsCurrentSpeedIn25Mode() {
+    func testDashboardSpeedLimitCapsCurrentAndPeakSpeedIn25Mode() {
         let snapshot = TelemetrySnapshot(speedKmh: 47, maxSpeedKmh: 52, maxScaleKmh: 25)
         let display = snapshot.withDashboardSpeedLimit()
         XCTAssertEqual(display.speedKmh, 25)
-        XCTAssertEqual(display.maxSpeedKmh, 52)
+        XCTAssertEqual(display.maxSpeedKmh, 25)
+        XCTAssertEqual(snapshot.maxSpeedKmh, 52)
+        let peakOnly = TelemetrySnapshot(speedKmh: 12, maxSpeedKmh: 52, maxScaleKmh: 25).withDashboardSpeedLimit()
+        XCTAssertEqual(peakOnly.speedKmh, 12)
+        XCTAssertEqual(peakOnly.maxSpeedKmh, 25)
+        XCTAssertEqual(TelemetrySnapshot(maxSpeedKmh: 24.5, maxScaleKmh: 25).withDashboardSpeedLimit().maxSpeedKmh, 24.5)
+        XCTAssertEqual(TelemetrySnapshot(maxSpeedKmh: 65, maxScaleKmh: 60).withDashboardSpeedLimit().maxSpeedKmh, 65)
         XCTAssertEqual(snapshot.speedKmh, 47)
         XCTAssertEqual(TelemetrySnapshot(speedKmh: 24.5, maxScaleKmh: 25).withDashboardSpeedLimit().speedKmh, 24.5)
         XCTAssertEqual(TelemetrySnapshot(speedKmh: 25, maxScaleKmh: 25).withDashboardSpeedLimit().speedKmh, 25)
