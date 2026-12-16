@@ -429,7 +429,7 @@ fun SettingsSheet(
                 RowDivider(startInset = 16.dp)
                 LabeledBlock(
                     label = "速度表满刻度（km/h）",
-                    hint = if (state.maxScaleKmh == 25.0) "25 档量程为 0–25 km/h，超过 25 km/h 时仪表实时车速上限显示 25。" else null
+                    hint = if (state.maxScaleKmh == 25.0) "25 档下，实时车速、极速和均速最高显示 25 km/h。" else null
                 ) {
                     ChipRow(
                         options = listOf(25.0 to "25", 60.0 to "60", 80.0 to "80", 100.0 to "100", 120.0 to "120"),

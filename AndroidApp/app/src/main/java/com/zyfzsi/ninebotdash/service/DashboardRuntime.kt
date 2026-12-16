@@ -114,6 +114,7 @@ import com.zyfzsi.ninebotdash.core.telemetry.NitroColorPreset
 import com.zyfzsi.ninebotdash.core.telemetry.NitroSensitivity
 import com.zyfzsi.ninebotdash.core.telemetry.NitroTriggerMode
 import com.zyfzsi.ninebotdash.core.telemetry.TelemetrySnapshot
+import com.zyfzsi.ninebotdash.core.telemetry.dashboardDisplaySpeedKmh
 import com.zyfzsi.ninebotdash.core.telemetry.TelemetrySource
 import com.zyfzsi.ninebotdash.core.telemetry.ThemeFavorites
 import com.zyfzsi.ninebotdash.core.telemetry.WeatherReading
@@ -4063,8 +4064,8 @@ class DashboardRuntime private constructor(private val appContext: Context) {
             demoNitroState = state.demoNitroState,
             nitroColor = state.nitroColorPreset.rawValue,
             nitroActive = snap.nitro.isActive,
-            speedKmh = snap.speedKmh,
-            maxSpeedKmh = snap.maxSpeedKmh,
+            speedKmh = dashboardDisplaySpeedKmh(snap.speedKmh, snap.maxScaleKmh),
+            maxSpeedKmh = dashboardDisplaySpeedKmh(snap.maxSpeedKmh, snap.maxScaleKmh),
             tripDistanceKm = snap.tripDistanceKm,
             leanAngleDeg = snap.leanAngleDeg,
             vehiclePowerWatts = snap.vehiclePowerWatts,

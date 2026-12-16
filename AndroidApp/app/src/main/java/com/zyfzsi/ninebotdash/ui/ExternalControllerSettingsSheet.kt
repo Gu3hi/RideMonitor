@@ -66,6 +66,7 @@ import com.zyfzsi.ninebotdash.core.controller.ExternalControllerWheelPreset
 import com.zyfzsi.ninebotdash.core.controller.YanxinBLEConstants
 import com.zyfzsi.ninebotdash.core.telemetry.TelemetrySnapshot
 import com.zyfzsi.ninebotdash.core.telemetry.TelemetrySource
+import com.zyfzsi.ninebotdash.core.telemetry.dashboardDisplaySpeedKmh
 import com.zyfzsi.ninebotdash.service.DashboardUiState
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -391,7 +392,9 @@ fun ExternalControllerSettingsSheet(
                         val t = state.controllerTelemetry
                         val nowUptimeSec = SystemClock.elapsedRealtimeNanos() / 1_000_000_000.0
                         val freshSpeed = t.freshSpeedKmh(uptimeSec = nowUptimeSec, nowWallMs = freshnessTickMs)
-                        val spd = freshSpeed?.let { String.format(Locale.US, "%.1f km/h", it) } ?: "等待车速"
+                        val spd = freshSpeed?.let {
+                            String.format(Locale.US, "%.1f km/h", dashboardDisplaySpeedKmh(it, state.maxScaleKmh))
+                        } ?: "等待车速"
                         val pwr = TelemetrySnapshot.formatPower(t.powerWatts)
                         val volt = t.packVoltageVolts?.let { String.format(Locale.US, "%.1fV", it) } ?: "--"
                         Spacer(Modifier.height(6.dp))
