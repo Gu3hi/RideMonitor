@@ -66,6 +66,7 @@
 		EA332B524C143416669C4E17 /* AmapWebServiceClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4A6D49E54E7D4B57024979D /* AmapWebServiceClient.swift */; };
 		915F8FDAC9C17979F0BD28DE /* CyclingNavigationEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7802C139C4EE797694C88331 /* CyclingNavigationEngine.swift */; };
 		1B1890B6A78A425A8C0DD160 /* DarkMapTileProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72061BE4A63D16DACDB2B49A /* DarkMapTileProcessor.swift */; };
+		225364D3355F53CA55920BA0 /* ExternalRouteImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E86D72CBB07DC67CD144013 /* ExternalRouteImporter.swift */; };
 		720B6F7B2DE1919F32FEA5A6 /* GeoCoordMath.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0FD327EF66E516A13C07B9 /* GeoCoordMath.swift */; };
 		4586C7055E21F5CBE4AD3B6D /* NavigationModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FA9C766F739D7C7345D2B70 /* NavigationModels.swift */; };
 		1376D504670C785DA74CD097 /* VoiceAnnouncementPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC7FC5A731AE07F93C733F47 /* VoiceAnnouncementPlanner.swift */; };
@@ -322,6 +323,7 @@
 		A4A6D49E54E7D4B57024979D /* AmapWebServiceClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AmapWebServiceClient.swift"; path = "Sources/NinebotDashCore/Navigation/AmapWebServiceClient.swift"; sourceTree = "<group>"; };
 		7802C139C4EE797694C88331 /* CyclingNavigationEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CyclingNavigationEngine.swift"; path = "Sources/NinebotDashCore/Navigation/CyclingNavigationEngine.swift"; sourceTree = "<group>"; };
 		72061BE4A63D16DACDB2B49A /* DarkMapTileProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DarkMapTileProcessor.swift"; path = "Sources/NinebotDashCore/Navigation/DarkMapTileProcessor.swift"; sourceTree = "<group>"; };
+		9E86D72CBB07DC67CD144013 /* ExternalRouteImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ExternalRouteImporter.swift"; path = "Sources/NinebotDashCore/Navigation/ExternalRouteImporter.swift"; sourceTree = "<group>"; };
 		2A0FD327EF66E516A13C07B9 /* GeoCoordMath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "GeoCoordMath.swift"; path = "Sources/NinebotDashCore/Navigation/GeoCoordMath.swift"; sourceTree = "<group>"; };
 		4FA9C766F739D7C7345D2B70 /* NavigationModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NavigationModels.swift"; path = "Sources/NinebotDashCore/Navigation/NavigationModels.swift"; sourceTree = "<group>"; };
 		FC7FC5A731AE07F93C733F47 /* VoiceAnnouncementPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "VoiceAnnouncementPlanner.swift"; path = "Sources/NinebotDashCore/Navigation/VoiceAnnouncementPlanner.swift"; sourceTree = "<group>"; };
@@ -599,6 +601,7 @@
 				A4A6D49E54E7D4B57024979D /* AmapWebServiceClient.swift */,
 				7802C139C4EE797694C88331 /* CyclingNavigationEngine.swift */,
 				72061BE4A63D16DACDB2B49A /* DarkMapTileProcessor.swift */,
+				9E86D72CBB07DC67CD144013 /* ExternalRouteImporter.swift */,
 				2A0FD327EF66E516A13C07B9 /* GeoCoordMath.swift */,
 				4FA9C766F739D7C7345D2B70 /* NavigationModels.swift */,
 				FC7FC5A731AE07F93C733F47 /* VoiceAnnouncementPlanner.swift */,
@@ -1051,6 +1054,7 @@
 				EA332B524C143416669C4E17 /* AmapWebServiceClient.swift in Sources */,
 				915F8FDAC9C17979F0BD28DE /* CyclingNavigationEngine.swift in Sources */,
 				1B1890B6A78A425A8C0DD160 /* DarkMapTileProcessor.swift in Sources */,
+				225364D3355F53CA55920BA0 /* ExternalRouteImporter.swift in Sources */,
 				720B6F7B2DE1919F32FEA5A6 /* GeoCoordMath.swift in Sources */,
 				4586C7055E21F5CBE4AD3B6D /* NavigationModels.swift in Sources */,
 				1376D504670C785DA74CD097 /* VoiceAnnouncementPlanner.swift in Sources */,

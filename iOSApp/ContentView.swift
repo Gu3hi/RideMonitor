@@ -199,6 +199,17 @@ struct ContentView: View {
             .sheet(isPresented: $showNavigationSheet) {
                 NavigationSheetView(controller: controller)
             }
+            .onChange(of: controller.pendingOpenNavigationSheet) { shouldOpen in
+                if shouldOpen {
+                    controller.pendingOpenNavigationSheet = false
+                    showSettings = false
+                    vehicleBluetoothPage = nil
+                    showControllerSettings = false
+                    showBatterySettings = false
+                    showPhoneFullScreenDashboard = false
+                    showNavigationSheet = true
+                }
+            }
             .fullScreenCover(isPresented: $showPhoneFullScreenDashboard) {
                 PhoneFullScreenDashboardView(controller: controller)
             }
@@ -237,13 +248,16 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.2), value: controller.showWhatsNew)
         .onOpenURL { url in
             let ext = url.pathExtension.lowercased()
-            guard ext == "zip" || ext == "ndtheme" else { return }
-            do {
-                let installed = try controller.importHotThemeFromLocalFileURL(url, activate: true)
-                controller.pendingImportedThemeNotice = "已成功导入并切换热加载主题「\(installed.manifest.name)」v\(installed.manifest.version)"
-            } catch {
-                controller.pendingImportedThemeNotice = "导入主题包失败：\(error.localizedDescription)"
+            if url.isFileURL && (ext == "zip" || ext == "ndtheme") {
+                do {
+                    let installed = try controller.importHotThemeFromLocalFileURL(url, activate: true)
+                    controller.pendingImportedThemeNotice = "已成功导入并切换热加载主题「\(installed.manifest.name)」v\(installed.manifest.version)"
+                } catch {
+                    controller.pendingImportedThemeNotice = "导入主题包失败：\(error.localizedDescription)"
+                }
+                return
             }
+            controller.handleIncomingExternalURL(url)
         }
         .alert(
             "热加载主题导入",
@@ -446,13 +460,16 @@ struct ContentView: View {
                 Color.clear
                     .onOpenURL { url in
             let ext = url.pathExtension.lowercased()
-            guard ext == "zip" || ext == "ndtheme" else { return }
-            do {
-                let installed = try controller.importHotThemeFromLocalFileURL(url, activate: true)
-                controller.pendingImportedThemeNotice = "已成功导入并切换热加载主题「\(installed.manifest.name)」v\(installed.manifest.version)"
-            } catch {
-                controller.pendingImportedThemeNotice = "导入主题包失败：\(error.localizedDescription)"
+            if url.isFileURL && (ext == "zip" || ext == "ndtheme") {
+                do {
+                    let installed = try controller.importHotThemeFromLocalFileURL(url, activate: true)
+                    controller.pendingImportedThemeNotice = "已成功导入并切换热加载主题「\(installed.manifest.name)」v\(installed.manifest.version)"
+                } catch {
+                    controller.pendingImportedThemeNotice = "导入主题包失败：\(error.localizedDescription)"
+                }
+                return
             }
+            controller.handleIncomingExternalURL(url)
         }
         .alert(
             "热加载主题导入",
@@ -1094,13 +1111,16 @@ struct ContentView: View {
                     .clipShape(RoundedRectangle(cornerRadius: DS.smallRadius, style: .continuous))
                     .onOpenURL { url in
             let ext = url.pathExtension.lowercased()
-            guard ext == "zip" || ext == "ndtheme" else { return }
-            do {
-                let installed = try controller.importHotThemeFromLocalFileURL(url, activate: true)
-                controller.pendingImportedThemeNotice = "已成功导入并切换热加载主题「\(installed.manifest.name)」v\(installed.manifest.version)"
-            } catch {
-                controller.pendingImportedThemeNotice = "导入主题包失败：\(error.localizedDescription)"
+            if url.isFileURL && (ext == "zip" || ext == "ndtheme") {
+                do {
+                    let installed = try controller.importHotThemeFromLocalFileURL(url, activate: true)
+                    controller.pendingImportedThemeNotice = "已成功导入并切换热加载主题「\(installed.manifest.name)」v\(installed.manifest.version)"
+                } catch {
+                    controller.pendingImportedThemeNotice = "导入主题包失败：\(error.localizedDescription)"
+                }
+                return
             }
+            controller.handleIncomingExternalURL(url)
         }
         .alert(
             "热加载主题导入",

@@ -190,6 +190,17 @@ fun MainScreen(
         }
     }
 
+    LaunchedEffect(state.pendingOpenNavigationSheet) {
+        if (state.pendingOpenNavigationSheet) {
+            runtime.consumePendingOpenNavigationSheet()
+            showSettings = false
+            showBleSettings = false
+            showControllerSettings = false
+            showBatterySettings = false
+            showNavigationSheet = true
+        }
+    }
+
     val onToggleStream: () -> Unit = toggle@{
         if (!state.isStreamingToNinebot && !state.isAutoConnectingP2p) {
             onRequestLocationPermissions()
@@ -653,6 +664,16 @@ fun MainScreen(
             },
             onSelectCandidateRoute = { idx -> runtime.selectCandidateRoute(idx) },
             onClearCandidateRoutes = { runtime.clearNavigationCandidates() },
+            onRemoveCandidateWaypoint = { idx -> runtime.removeCandidateWaypoint(idx) },
+            onIncludeImportedOriginAsWaypoint = { runtime.includeImportedOriginAsFirstWaypoint() },
+            onImportRouteText = { text ->
+                onRequestLocationPermissions()
+                runtime.importExternalRouteText(text)
+            },
+            onImportRouteFile = { bytes, fileName ->
+                onRequestLocationPermissions()
+                runtime.importExternalRouteFile(bytes, fileName)
+            },
             onConfirmCandidateRoute = {
                 onRequestLocationPermissions()
                 runtime.confirmCandidateRouteSelection(autoSwitchTheme = true)
