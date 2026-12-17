@@ -11,6 +11,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Typeface
 import com.zyfzsi.ninebotdash.core.hottheme.AnyThemeDescriptor
+import com.zyfzsi.ninebotdash.core.hottheme.InstalledHotTheme
 import com.zyfzsi.ninebotdash.core.hottheme.ThemeSelection
 import com.zyfzsi.ninebotdash.core.stream.NinebotDashboardModel
 import com.zyfzsi.ninebotdash.core.telemetry.CustomWallpaperConfig
@@ -89,6 +90,7 @@ class AndroidDashboardRenderer(
     private var bitmap: Bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
 
     /** CPU time of the most recent frame (ms), measured around the theme draw (fed to stream stats). */
+    @Volatile
     var lastRenderMs: Double = 0.0
         private set
     private var rawCanvas: Canvas = Canvas(bitmap)
@@ -437,6 +439,22 @@ class AndroidDashboardRenderer(
         val store = hotThemeStore
         val installed = store?.installedTheme(installId)
             ?: return renderFrame(snapshot, DashboardTheme.CYBER_SPORT, screenProfile, drawKeepoutGuides)
+        val renderStartNanos = System.nanoTime()
+        try {
+            return renderHotFrameMeasured(snapshot, installId, store, installed, screenProfile, drawKeepoutGuides)
+        } finally {
+            lastRenderMs = (System.nanoTime() - renderStartNanos) / 1_000_000.0
+        }
+    }
+
+    private fun renderHotFrameMeasured(
+        snapshot: TelemetrySnapshot,
+        installId: String,
+        store: AndroidHotThemeStore,
+        installed: InstalledHotTheme,
+        screenProfile: DashScreenProfile,
+        drawKeepoutGuides: Boolean
+    ): Bitmap {
         val desc = AnyThemeDescriptor.fromHot(installed)
         val logicalW = max(64, screenProfile.width.roundToInt())
         val logicalH = max(64, screenProfile.height.roundToInt())

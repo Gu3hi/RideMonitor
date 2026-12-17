@@ -5983,4 +5983,95 @@ class NinebotDashCoreTest {
         assertNull(tel.freshReadings(146.0).batteryPercent)
         assertNull(tel.freshReadings(146.0).packVoltageVolts)
     }
+
+    @Test
+    fun keyframeDeferralPolicyBoundsFrameCountStandstillTimeAndLossRecovery() {
+        val steadyWindow = List(20) { 4_000 }
+        val busyBytes = 6_500
+        val exactThresholdBytes = 6_000
+
+        // Warm-up (< 12 samples): never defer
+        assertFalse(
+            com.zyfzsi.ninebotdash.core.stream.NinebotKeyframeDeferralPolicy.shouldDeferScheduledIdr(
+                elapsedSinceLastKeyframeSec = 1.6,
+                pendingLossRecoveryIdr = false,
+                consecutiveDeferrals = 0,
+                lastEncodedFrameBytes = busyBytes,
+                recentFrameByteSamples = List(11) { 4_000 }
+            )
+        )
+
+        // Loss-recovery IDR: NEVER deferred
+        assertFalse(
+            com.zyfzsi.ninebotdash.core.stream.NinebotKeyframeDeferralPolicy.shouldDeferScheduledIdr(
+                elapsedSinceLastKeyframeSec = 1.6,
+                pendingLossRecoveryIdr = true,
+                consecutiveDeferrals = 0,
+                lastEncodedFrameBytes = 20_000,
+                recentFrameByteSamples = steadyWindow
+            )
+        )
+
+        // Exact 1.5x threshold: not strictly greater -> do not defer
+        assertFalse(
+            com.zyfzsi.ninebotdash.core.stream.NinebotKeyframeDeferralPolicy.shouldDeferScheduledIdr(
+                elapsedSinceLastKeyframeSec = 1.6,
+                pendingLossRecoveryIdr = false,
+                consecutiveDeferrals = 0,
+                lastEncodedFrameBytes = exactThresholdBytes,
+                recentFrameByteSamples = steadyWindow
+            )
+        )
+
+        // Busy burst (> 1.5x median) within frame count and 2.2s elapsed caps -> defer
+        assertTrue(
+            com.zyfzsi.ninebotdash.core.stream.NinebotKeyframeDeferralPolicy.shouldDeferScheduledIdr(
+                elapsedSinceLastKeyframeSec = 1.6,
+                pendingLossRecoveryIdr = false,
+                consecutiveDeferrals = 0,
+                lastEncodedFrameBytes = busyBytes,
+                recentFrameByteSamples = steadyWindow
+            )
+        )
+        assertTrue(
+            com.zyfzsi.ninebotdash.core.stream.NinebotKeyframeDeferralPolicy.shouldDeferScheduledIdr(
+                elapsedSinceLastKeyframeSec = 2.0,
+                pendingLossRecoveryIdr = false,
+                consecutiveDeferrals = 7,
+                lastEncodedFrameBytes = busyBytes,
+                recentFrameByteSamples = steadyWindow
+            )
+        )
+
+        // 8-frame deferral limit reached -> force IDR
+        assertFalse(
+            com.zyfzsi.ninebotdash.core.stream.NinebotKeyframeDeferralPolicy.shouldDeferScheduledIdr(
+                elapsedSinceLastKeyframeSec = 2.0,
+                pendingLossRecoveryIdr = false,
+                consecutiveDeferrals = 8,
+                lastEncodedFrameBytes = busyBytes,
+                recentFrameByteSamples = steadyWindow
+            )
+        )
+
+        // 2 FPS standstill keepalive elapsed cap (>= 2.2s) -> force IDR even after 1 deferral
+        assertFalse(
+            com.zyfzsi.ninebotdash.core.stream.NinebotKeyframeDeferralPolicy.shouldDeferScheduledIdr(
+                elapsedSinceLastKeyframeSec = 2.2,
+                pendingLossRecoveryIdr = false,
+                consecutiveDeferrals = 1,
+                lastEncodedFrameBytes = busyBytes,
+                recentFrameByteSamples = steadyWindow
+            )
+        )
+
+        // Default stats fields initialize cleanly to zero
+        val stats = NinebotStreamStats()
+        assertEquals(0, stats.frameBytesP50)
+        assertEquals(0, stats.frameBytesP95)
+        assertEquals(0, stats.frameBytesMax)
+        assertEquals(0.0, stats.renderMsP50, 0.001)
+        assertEquals(0.0, stats.renderMsP95, 0.001)
+        assertEquals(0L, stats.keyframeDeferrals)
+    }
 }

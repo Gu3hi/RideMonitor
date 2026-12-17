@@ -620,6 +620,10 @@ public final class NinebotStreamer {
             windowPeakRttMs = 0
             lastKeyframeTime = -.infinity
             framesSinceLastKeyframe = 0
+            recentFrameByteSamples.removeAll(keepingCapacity: true)
+            lastEncodedFrameBytes = 0
+            keyframeDeferralCount = 0
+            keyframeDeferrals = 0
             lastEncodedFrameTime = -.infinity
             pendingLossRecoveryIDR = false
             lastJpegSendTime = -.infinity
@@ -655,6 +659,7 @@ public final class NinebotStreamer {
 
             lock.withLock {
                 active = true
+                renderMsSamples.removeAll(keepingCapacity: true)
                 currentStats = NinebotStreamStats(
                     isRunning: true,
                     isConnected: false,
@@ -904,11 +909,16 @@ public final class NinebotStreamer {
         videoSocket = nil
         encoder?.invalidate()
         encoder = nil
+        recentFrameByteSamples.removeAll(keepingCapacity: true)
+        lastEncodedFrameBytes = 0
+        keyframeDeferralCount = 0
+        keyframeDeferrals = 0
 
         let demandCleared: Bool = lock.withLock {
             active = false
             pendingFrame = nil
             isProcessingFrame = false
+            renderMsSamples.removeAll(keepingCapacity: true)
             let prevDemand = _acceptsVideoFrames
             _acceptsVideoFrames = false
             guard !usingZeeho else { return false }
@@ -917,6 +927,12 @@ public final class NinebotStreamer {
             currentStats.currentFps = 0
             currentStats.currentKbps = 0
             currentStats.currentRttMs = 0
+            currentStats.frameBytesP50 = 0
+            currentStats.frameBytesP95 = 0
+            currentStats.frameBytesMax = 0
+            currentStats.renderMsP50 = 0
+            currentStats.renderMsP95 = 0
+            currentStats.keyframeDeferrals = 0
             currentStats.congestionLevel = 0
             currentStats.portConflictDetected = false
             currentStats.portConflictMessage = nil
@@ -1353,6 +1369,7 @@ public final class NinebotStreamer {
             // Immediately refresh with a crisp IDR at the higher bitrate so clarity snaps back at once.
             lastKeyframeTime = -.infinity
             framesSinceLastKeyframe = 0
+            keyframeDeferralCount = 0
             pendingLossRecoveryIDR = false
         }
         lock.withLock {
@@ -1365,6 +1382,7 @@ public final class NinebotStreamer {
 
     private func shouldForceKeyframeOnQueue(at now: Double) -> Bool {
         if !lastKeyframeTime.isFinite {
+            keyframeDeferralCount = 0
             return true
         }
         let elapsed = now - lastKeyframeTime
@@ -1383,12 +1401,18 @@ public final class NinebotStreamer {
         }
         // Normal 1.5s IDR cadence + at least 3 intervening P-frames so 2 FPS standstill keepalive
         // never degrades into 100% all-intra low-budget keyframes and always refines crisp HUD text.
-        let scheduledDue = elapsed >= 1.5 && framesSinceLastKeyframe >= 3
+        let scheduledDue = elapsed >= NinebotKeyframeDeferralPolicy.scheduledIntervalSec && framesSinceLastKeyframe >= 3
         guard scheduledDue else { return false }
 
         // P3 — move the scheduled IDR off a high-motion burst instead of stacking on it.
-        // Deferring is bounded to 8 frames (~0.53 s at 15 FPS) so the GOP can never run away.
-        if keyframeDeferralCount < 8, shouldDeferIDROnBusyFrameOnQueue() {
+        // Strictly bounded to <= 8 frames AND < 2.2 s elapsed so 2 FPS standstill keepalive never stretches GOP.
+        if NinebotKeyframeDeferralPolicy.shouldDeferScheduledIDR(
+            elapsedSinceLastKeyframeSec: elapsed,
+            pendingLossRecoveryIDR: pendingLossRecoveryIDR,
+            consecutiveDeferrals: keyframeDeferralCount,
+            lastEncodedFrameBytes: lastEncodedFrameBytes,
+            recentFrameByteSamples: recentFrameByteSamples
+        ) {
             keyframeDeferralCount += 1
             keyframeDeferrals += 1
             lock.withLock { currentStats.keyframeDeferrals = keyframeDeferrals }
@@ -1398,23 +1422,12 @@ public final class NinebotStreamer {
         return true
     }
 
-    /// True when the last encoded frame is much fatter than the rolling median, i.e. the screen is
-    /// mid-burst (nitro warp, nav slide, theme transition). An IDR landing here doubles the peak and
-    /// is the usual trigger for a dash decoder stall.
-    private func shouldDeferIDROnBusyFrameOnQueue() -> Bool {
-        guard lastEncodedFrameBytes > 0, recentFrameByteSamples.count >= 12 else { return false }
-        var sorted = recentFrameByteSamples
-        sorted.sort()
-        let median = sorted[sorted.count / 2]
-        guard median > 0 else { return false }
-        return lastEncodedFrameBytes > (median * 3) / 2
-    }
-
     /// Called by the app pipeline with the CPU time spent rendering the frame that is about to be
     /// submitted, so the periodic stats line can report p50/p95 render cost next to p50/p95 frame bytes.
     public func noteRenderMs(_ ms: Double) {
         guard ms.isFinite, ms >= 0.0 else { return }
         lock.withLock {
+            guard !usingZeeho else { return }
             renderMsSamples.append(ms)
             if renderMsSamples.count > 120 {
                 renderMsSamples.removeFirst(renderMsSamples.count - 120)
@@ -1620,6 +1633,7 @@ public final class NinebotStreamer {
             if encoded.isKeyframe {
                 lastKeyframeTime = now
                 framesSinceLastKeyframe = 0
+                keyframeDeferralCount = 0
                 pendingLossRecoveryIDR = false
             } else {
                 framesSinceLastKeyframe += 1
@@ -1649,6 +1663,7 @@ public final class NinebotStreamer {
             if encoded.isKeyframe {
                 lastKeyframeTime = now
                 framesSinceLastKeyframe = 0
+                keyframeDeferralCount = 0
                 pendingLossRecoveryIDR = false
             } else {
                 framesSinceLastKeyframe += 1
@@ -1777,6 +1792,7 @@ public final class NinebotStreamer {
         let elapsed = now - statsWindowStart
         let shouldRefreshMetrics = elapsed >= 1.0
         var summaryLine: String?
+        var distLogLine: String?
 
         let frameByteValue = Int(min(frameBytes, UInt64(Int.max)))
         lastEncodedFrameBytes = frameByteValue
@@ -1836,21 +1852,33 @@ public final class NinebotStreamer {
                         currentStats.packetsSent,
                         currentStats.isConnected ? "正常" : "未回应"
                     )
-                    let distLine = String(
-                        format: "帧分布[%@]：帧字节 p50 %.1fKB / p95 %.1fKB / 峰值 %.1fKB | 渲染 p50 %.1fms / p95 %.1fms | IDR 推迟 %llu 次",
-                        activeModel.shortBadge,
-                        Double(currentStats.frameBytesP50) / 1024.0,
-                        Double(currentStats.frameBytesP95) / 1024.0,
-                        Double(currentStats.frameBytesMax) / 1024.0,
-                        currentStats.renderMsP50,
-                        currentStats.renderMsP95,
-                        currentStats.keyframeDeferrals
-                    )
-                    summaryLine = (summaryLine ?? "") + "\n" + distLine
+                    if activeModel.codec == .jpegUDP {
+                        distLogLine = String(
+                            format: "帧分布[%@]：帧字节 p50 %.1fKB / p95 %.1fKB / 峰值 %.1fKB | 渲染 p50 %.1fms / p95 %.1fms",
+                            activeModel.shortBadge,
+                            Double(currentStats.frameBytesP50) / 1024.0,
+                            Double(currentStats.frameBytesP95) / 1024.0,
+                            Double(currentStats.frameBytesMax) / 1024.0,
+                            currentStats.renderMsP50,
+                            currentStats.renderMsP95
+                        )
+                    } else {
+                        distLogLine = String(
+                            format: "帧分布[%@]：帧字节 p50 %.1fKB / p95 %.1fKB / 峰值 %.1fKB | 渲染 p50 %.1fms / p95 %.1fms | IDR 推迟 %llu 次",
+                            activeModel.shortBadge,
+                            Double(currentStats.frameBytesP50) / 1024.0,
+                            Double(currentStats.frameBytesP95) / 1024.0,
+                            Double(currentStats.frameBytesMax) / 1024.0,
+                            currentStats.renderMsP50,
+                            currentStats.renderMsP95,
+                            currentStats.keyframeDeferrals
+                        )
+                    }
                 }
             }
         }
         if let summaryLine { emitLog(summaryLine) }
+        if let distLogLine { emitLog(distLogLine) }
         if shouldRefreshMetrics {
             publishStats()
         }

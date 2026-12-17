@@ -74,6 +74,7 @@ public final class DashboardRenderer {
     private var customWallpaperThemeId: String?
     private var customWallpaperImage: CGImage?
     private var customWallpaperConfig: CustomWallpaperConfig = CustomWallpaperConfig()
+    private var customWallpaperGeneration: UInt64 = 0
     private let powerFX = PowerFXState()
     private let reactiveFX = ReactiveThemeState()
     private let nitroFX = NitroOverlayFXState()
@@ -84,6 +85,7 @@ public final class DashboardRenderer {
 
     private struct GradientKey: Hashable {
         let colors: [UInt32]
+        let hasLocations: Bool
         let locations: [Int32]
     }
 
@@ -97,24 +99,29 @@ public final class DashboardRenderer {
     private static let cgGradientCacheLimit = 256
     private static let scaledImageCacheByteLimit = 24 * 1024 * 1024
 
+    private let renderCacheLock = NSLock()
     /// `CGColor` objects are re-created on every draw call in the un-cached path (hundreds of
     /// allocations per frame across 19 radial glows / gradient stops). Keyed by packed 8-bit RGBA.
     private var cgColorCache: [UInt32: CGColor] = [:]
     /// Gradients are immutable and fully described by (stops, locations); safe to reuse across frames.
     private var cgGradientCache: [GradientKey: CGGradient] = [:]
-    /// Bitmaps scaled once to their real device-pixel size, then blitted 1:1 instead of being
-    /// re-resampled with `.high` interpolation on every frame (live2D sprites, wallpaper photos).
-    private var scaledImageCache: [ScaledImageKey: CGImage] = [:]
+    /// Bitmaps scaled once to their real device-pixel size (guarded by `imageCacheLock`),
+    /// excluding dynamic `__nav_map_backdrop` tiles and continuously scaled animations.
+    private var scaledImageCache: [ScaledImageKey: (image: CGImage, bytes: Int)] = [:]
     private var scaledImageCacheBytes = 0
 
     // MARK: - Render timing instrumentation
 
+    private let renderTimingLock = NSLock()
     private static let renderMsRingSize = 240
     private var renderMsRing: [Double] = Array(repeating: 0.0, count: renderMsRingSize)
     private var renderMsCount = 0
     private var renderMsWriteIndex = 0
-    /// CPU time of the most recent frame (seconds), measured around the theme draw.
-    public private(set) var lastRenderMs: Double = 0.0
+    private var _lastRenderMs: Double = 0.0
+    /// CPU time of the most recent frame (milliseconds), measured monotonically around the theme draw.
+    public var lastRenderMs: Double {
+        renderTimingLock.withLock { _lastRenderMs }
+    }
 
     public init(
         spriteCacheByteLimit: Int = DashboardRenderer.defaultSpriteCacheByteLimit,
@@ -130,24 +137,36 @@ public final class DashboardRenderer {
 
     // MARK: - P0 cache accessors (shared across the per-frame `CoreGraphicsDashCanvas`)
 
+    @inline(__always)
+    private static func clampedByte(_ v: Double) -> UInt32 {
+        guard v.isFinite else { return 0 }
+        return UInt32(max(0.0, min(255.0, v.rounded())))
+    }
+
+    @inline(__always)
+    private static func safeClamped(_ v: Double, lo: Double, hi: Double) -> Double {
+        guard v.isFinite else { return lo }
+        return max(lo, min(hi, v))
+    }
+
     /// Packs a theme color into a stable 8-bit RGBA key so identical colors reuse one `CGColor`.
     @inline(__always)
     private static func packedColorKey(_ c: DashColor) -> UInt32 {
-        let r = UInt32(max(0.0, dMin(255.0, c.r.rounded())))
-        let g = UInt32(max(0.0, dMin(255.0, c.g.rounded())))
-        let b = UInt32(max(0.0, dMin(255.0, c.b.rounded())))
-        let a = UInt32(max(0.0, dMin(255.0, (c.a * 255.0).rounded())))
+        let r = clampedByte(c.r)
+        let g = clampedByte(c.g)
+        let b = clampedByte(c.b)
+        let a = clampedByte(c.a * 255.0)
         return (r << 24) | (g << 16) | (b << 8) | a
     }
 
-    func cachedCGColor(_ c: DashColor, colorSpace: CGColorSpace) -> CGColor {
+    private func cachedCGColorLocked(_ c: DashColor, colorSpace: CGColorSpace) -> CGColor {
         let key = Self.packedColorKey(c)
         if let hit = cgColorCache[key] { return hit }
         let made = CGColor(colorSpace: colorSpace, components: [
-            CGFloat(dClamp(c.r, 0.0, 255.0) / 255.0),
-            CGFloat(dClamp(c.g, 0.0, 255.0) / 255.0),
-            CGFloat(dClamp(c.b, 0.0, 255.0) / 255.0),
-            CGFloat(dClamp(c.a, 0.0, 1.0))
+            CGFloat(Self.safeClamped(c.r, lo: 0.0, hi: 255.0) / 255.0),
+            CGFloat(Self.safeClamped(c.g, lo: 0.0, hi: 255.0) / 255.0),
+            CGFloat(Self.safeClamped(c.b, lo: 0.0, hi: 255.0) / 255.0),
+            CGFloat(Self.safeClamped(c.a, lo: 0.0, hi: 1.0))
         ]) ?? CGColor(gray: 0.0, alpha: 1.0)
         if cgColorCache.count >= Self.cgColorCacheLimit {
             cgColorCache.removeAll(keepingCapacity: true)
@@ -156,44 +175,73 @@ public final class DashboardRenderer {
         return made
     }
 
+    func cachedCGColor(_ c: DashColor, colorSpace: CGColorSpace) -> CGColor {
+        renderCacheLock.withLock {
+            cachedCGColorLocked(c, colorSpace: colorSpace)
+        }
+    }
+
     func cachedGradient(colors: [DashColor], locations: [Double]?, colorSpace: CGColorSpace) -> CGGradient? {
         var colorKeys: [UInt32] = []
         colorKeys.reserveCapacity(colors.count)
         for c in colors { colorKeys.append(Self.packedColorKey(c)) }
         var locationKeys: [Int32] = []
+        var safeLocations: [CGFloat]?
         if let locations {
             locationKeys.reserveCapacity(locations.count)
-            for l in locations { locationKeys.append(Int32((l * 1000.0).rounded())) }
+            var locs: [CGFloat] = []
+            locs.reserveCapacity(locations.count)
+            for l in locations {
+                let clamped = Self.safeClamped(l, lo: 0.0, hi: 1.0)
+                locationKeys.append(Int32((clamped * 1000.0).rounded()))
+                locs.append(CGFloat(clamped))
+            }
+            safeLocations = locs
         }
-        let key = GradientKey(colors: colorKeys, locations: locationKeys)
-        if let hit = cgGradientCache[key] { return hit }
-
-        let cgColors = colors.map { cachedCGColor($0, colorSpace: colorSpace) } as CFArray
-        let grad: CGGradient?
-        if let locations {
-            grad = CGGradient(colorsSpace: colorSpace, colors: cgColors, locations: locations.map { CGFloat($0) })
-        } else {
-            grad = CGGradient(colorsSpace: colorSpace, colors: cgColors, locations: nil)
+        let key = GradientKey(colors: colorKeys, hasLocations: locations != nil, locations: locationKeys)
+        return renderCacheLock.withLock {
+            if let hit = cgGradientCache[key] { return hit }
+            let cgColors = colors.map { cachedCGColorLocked($0, colorSpace: colorSpace) } as CFArray
+            let grad: CGGradient?
+            if let safeLocations {
+                grad = CGGradient(colorsSpace: colorSpace, colors: cgColors, locations: safeLocations)
+            } else {
+                grad = CGGradient(colorsSpace: colorSpace, colors: cgColors, locations: nil)
+            }
+            guard let grad else { return nil }
+            if cgGradientCache.count >= Self.cgGradientCacheLimit {
+                cgGradientCache.removeAll(keepingCapacity: true)
+            }
+            cgGradientCache[key] = grad
+            return grad
         }
-        guard let grad else { return nil }
-        if cgGradientCache.count >= Self.cgGradientCacheLimit {
-            cgGradientCache.removeAll(keepingCapacity: true)
-        }
-        cgGradientCache[key] = grad
-        return grad
     }
 
-    /// Returns `image` scaled once to its true device-pixel footprint; identity when already 1:1
-    /// (the 848x480 panel path), so this is a pure win on HiDPI phone / ZEEHO viewports only.
-    func cachedScaledImage(name: String, image: CGImage, targetWidthPx: Int, targetHeightPx: Int) -> (image: CGImage, scaled: Bool) {
-        guard targetWidthPx > 0, targetHeightPx > 0 else { return (image, false) }
+    /// Returns `image` scaled once to its true device-pixel footprint; identity when already 1:1.
+    /// Never caches dynamic `__nav_map_backdrop` tiles (which change contents while keeping the same name).
+    func cachedScaledImage(
+        name: String,
+        image: CGImage,
+        targetWidthPx: Int,
+        targetHeightPx: Int,
+        expectedWallpaperGeneration: UInt64? = nil
+    ) -> (image: CGImage, scaled: Bool) {
+        guard name != "__nav_map_backdrop",
+              targetWidthPx > 0, targetHeightPx > 0 else {
+            return (image, false)
+        }
         if abs(image.width - targetWidthPx) <= 1, abs(image.height - targetHeightPx) <= 1 {
             return (image, false)
         }
+        let bytes64 = Int64(targetWidthPx) * Int64(targetHeightPx) * 4
+        guard bytes64 > 0, bytes64 < Int64(Self.scaledImageCacheByteLimit) else {
+            return (image, false)
+        }
+        let bytes = Int(bytes64)
         let key = ScaledImageKey(name: name, width: targetWidthPx, height: targetHeightPx)
-        if let hit = scaledImageCache[key] { return (hit, true) }
-        let bytes = targetWidthPx * targetHeightPx * 4
-        guard bytes > 0, bytes < Self.scaledImageCacheByteLimit else { return (image, false) }
+        if let hit = imageCacheLock.withLock({ scaledImageCache[key]?.image }) {
+            return (hit, true)
+        }
         guard let scaledCtx = CGContext(
             data: nil,
             width: targetWidthPx,
@@ -206,31 +254,50 @@ public final class DashboardRenderer {
         scaledCtx.interpolationQuality = .high
         scaledCtx.draw(image, in: CGRect(x: 0, y: 0, width: targetWidthPx, height: targetHeightPx))
         guard let scaled = scaledCtx.makeImage() else { return (image, false) }
-        if scaledImageCacheBytes + bytes > Self.scaledImageCacheByteLimit {
-            scaledImageCache.removeAll(keepingCapacity: true)
-            scaledImageCacheBytes = 0
+        imageCacheLock.withLock {
+            if let expectedGen = expectedWallpaperGeneration, customWallpaperGeneration != expectedGen {
+                return
+            }
+            if let prev = scaledImageCache[key] {
+                scaledImageCacheBytes = max(0, scaledImageCacheBytes - prev.bytes)
+            }
+            if scaledImageCacheBytes + bytes > Self.scaledImageCacheByteLimit {
+                scaledImageCache.removeAll(keepingCapacity: true)
+                scaledImageCacheBytes = 0
+            }
+            scaledImageCache[key] = (image: scaled, bytes: bytes)
+            scaledImageCacheBytes += bytes
         }
-        scaledImageCache[key] = scaled
-        scaledImageCacheBytes += bytes
         return (scaled, true)
     }
 
     // MARK: - Render timing
 
     public func recordRenderMs(_ ms: Double) {
-        lastRenderMs = ms
-        renderMsRing[renderMsWriteIndex] = ms
-        renderMsWriteIndex = (renderMsWriteIndex + 1) % Self.renderMsRingSize
-        if renderMsCount < Self.renderMsRingSize { renderMsCount += 1 }
+        guard ms.isFinite, ms >= 0.0 else { return }
+        renderTimingLock.withLock {
+            _lastRenderMs = ms
+            renderMsRing[renderMsWriteIndex] = ms
+            renderMsWriteIndex = (renderMsWriteIndex + 1) % Self.renderMsRingSize
+            if renderMsCount < Self.renderMsRingSize { renderMsCount += 1 }
+        }
     }
 
     /// Rolling p50 / p95 / max of per-frame CPU render time (milliseconds).
     public func renderTimingStats() -> (p50: Double, p95: Double, maxMs: Double, samples: Int) {
-        guard renderMsCount > 0 else { return (0.0, 0.0, 0.0, 0) }
-        var values = Array(renderMsRing.prefix(renderMsCount))
+        var values: [Double] = renderTimingLock.withLock {
+            guard renderMsCount > 0 else { return [] }
+            return Array(renderMsRing.prefix(renderMsCount))
+        }
+        guard !values.isEmpty else { return (0.0, 0.0, 0.0, 0) }
         values.sort()
         let p95Index = min(values.count - 1, Int(Double(values.count - 1) * 0.95))
         return (values[values.count / 2], values[p95Index], values[values.count - 1], values.count)
+    }
+
+    /// Current estimated byte size of pre-scaled sprites/wallpapers held in this renderer's cache.
+    public var scaledImageCacheByteCount: Int {
+        imageCacheLock.withLock { scaledImageCacheBytes }
     }
 
     /// Current estimated byte size of decoded theme sprites held in this renderer's LRU cache.
@@ -249,6 +316,8 @@ public final class DashboardRenderer {
             imageCache.removeAll(keepingCapacity: false)
             imageCacheBytes = 0
             missingImages.removeAll(keepingCapacity: false)
+            scaledImageCache.removeAll(keepingCapacity: false)
+            scaledImageCacheBytes = 0
         }
     }
 
@@ -259,6 +328,11 @@ public final class DashboardRenderer {
             for key in imageCache.keys where key.hasPrefix(prefix) {
                 if let removed = imageCache.removeValue(forKey: key) {
                     imageCacheBytes = max(0, imageCacheBytes - removed.bytes)
+                }
+            }
+            for key in Array(scaledImageCache.keys) where key.name.hasPrefix(prefix) {
+                if let removed = scaledImageCache.removeValue(forKey: key) {
+                    scaledImageCacheBytes = max(0, scaledImageCacheBytes - removed.bytes)
                 }
             }
             missingImages = missingImages.filter { !$0.hasPrefix(prefix) }
@@ -296,6 +370,12 @@ public final class DashboardRenderer {
     ) {
         let safeConfig = config.clamped()
         imageCacheLock.withLock {
+            customWallpaperGeneration &+= 1
+            for key in Array(scaledImageCache.keys) where key.name.hasPrefix("__wallpaper__/") {
+                if let removed = scaledImageCache.removeValue(forKey: key) {
+                    scaledImageCacheBytes = max(0, scaledImageCacheBytes - removed.bytes)
+                }
+            }
             if let image, let themeId, supportsCustomWallpaper {
                 customWallpaperThemeId = themeId
                 customWallpaperImage = image
@@ -349,8 +429,6 @@ public final class DashboardRenderer {
         screenProfile: DashScreenProfile,
         drawKeepoutGuides: Bool
     ) -> CVPixelBuffer? {
-        let renderStartUptime = CFAbsoluteTimeGetCurrent()
-        defer { recordRenderMs((CFAbsoluteTimeGetCurrent() - renderStartUptime) * 1000.0) }
         guard let store = hotThemeStore, let installed = store.installedTheme(for: installId) else {
             return renderPixelBuffer(
                 snapshot: snapshot,
@@ -359,6 +437,8 @@ public final class DashboardRenderer {
                 drawKeepoutGuides: drawKeepoutGuides
             )
         }
+        let renderStartUptime = ProcessInfo.processInfo.systemUptime
+        defer { recordRenderMs(max(0.0, (ProcessInfo.processInfo.systemUptime - renderStartUptime) * 1000.0)) }
         let desc = AnyThemeDescriptor(hot: installed)
         let logicalW = max(64, Int(screenProfile.width.rounded()))
         let logicalH = max(64, Int(screenProfile.height.rounded()))
@@ -392,14 +472,14 @@ public final class DashboardRenderer {
         ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
         ctx.fill(CGRect(x: 0, y: 0, width: screenProfile.width, height: screenProfile.height))
 
-        let boundWallpaper: (image: CGImage, config: CustomWallpaperConfig)? = imageCacheLock.withLock {
+        let boundWallpaper: (image: CGImage, config: CustomWallpaperConfig, generation: UInt64)? = imageCacheLock.withLock {
             guard desc.capabilities.supportsCustomWallpaper,
                   customWallpaperThemeId == installId,
                   customWallpaperConfig.isEnabled,
                   let img = customWallpaperImage else {
                 return nil
             }
-            return (img, customWallpaperConfig)
+            return (img, customWallpaperConfig, customWallpaperGeneration)
         }
 
         var effectiveSnapshot = snapshot
@@ -417,8 +497,11 @@ public final class DashboardRenderer {
             colorSpace: colorSpace,
             fontProvider: self,
             shadowScale: CGFloat(min(scaleX, scaleY)),
+            deviceScaleX: scaleX,
+            deviceScaleY: scaleY,
             customWallpaperImage: boundWallpaper?.image,
-            customWallpaperConfig: boundWallpaper?.config
+            customWallpaperConfig: boundWallpaper?.config,
+            customWallpaperGeneration: boundWallpaper?.generation ?? 0
         )
 
         stepNitroOverlayFX(fx: nitroFX, s: effectiveSnapshot, themeKey: installId)
@@ -549,8 +632,8 @@ public final class DashboardRenderer {
         screenProfile: DashScreenProfile = .fiveInch,
         drawKeepoutGuides: Bool = false
     ) -> CVPixelBuffer? {
-        let renderStartUptime = CFAbsoluteTimeGetCurrent()
-        defer { recordRenderMs((CFAbsoluteTimeGetCurrent() - renderStartUptime) * 1000.0) }
+        let renderStartUptime = ProcessInfo.processInfo.systemUptime
+        defer { recordRenderMs(max(0.0, (ProcessInfo.processInfo.systemUptime - renderStartUptime) * 1000.0)) }
         let logicalW = max(64, Int(screenProfile.width.rounded()))
         let logicalH = max(64, Int(screenProfile.height.rounded()))
         let renderW = screenProfile.backingPixelWidth
@@ -585,14 +668,14 @@ public final class DashboardRenderer {
         ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
         ctx.fill(CGRect(x: 0, y: 0, width: screenProfile.width, height: screenProfile.height))
 
-        let boundWallpaper: (image: CGImage, config: CustomWallpaperConfig)? = imageCacheLock.withLock {
+        let boundWallpaper: (image: CGImage, config: CustomWallpaperConfig, generation: UInt64)? = imageCacheLock.withLock {
             guard theme.capabilities.supportsCustomWallpaper,
                   customWallpaperThemeId == theme.rawValue,
                   customWallpaperConfig.isEnabled,
                   let img = customWallpaperImage else {
                 return nil
             }
-            return (img, customWallpaperConfig)
+            return (img, customWallpaperConfig, customWallpaperGeneration)
         }
 
         var effectiveSnapshot = snapshot
@@ -610,8 +693,11 @@ public final class DashboardRenderer {
             colorSpace: colorSpace,
             fontProvider: self,
             shadowScale: CGFloat(min(scaleX, scaleY)),
+            deviceScaleX: scaleX,
+            deviceScaleY: scaleY,
             customWallpaperImage: boundWallpaper?.image,
-            customWallpaperConfig: boundWallpaper?.config
+            customWallpaperConfig: boundWallpaper?.config,
+            customWallpaperGeneration: boundWallpaper?.generation ?? 0
         )
 
         stepNitroOverlayFX(fx: nitroFX, s: effectiveSnapshot, themeKey: theme.rawValue)
@@ -1073,8 +1159,12 @@ private final class CoreGraphicsDashCanvas: DashCanvas {
     private let colorSpace: CGColorSpace
     private let fontProvider: DashboardRenderer
     private let shadowScale: CGFloat
+    private var ctmScaleX: Double
+    private var ctmScaleY: Double
+    private var ctmScaleStack: [(Double, Double)] = []
     private let customWallpaperImage: CGImage?
     private let customWallpaperConfig: CustomWallpaperConfig?
+    private let customWallpaperGeneration: UInt64
     private var currentFontDesign: DashFontDesign = .standard
     private var fontDesignStack: [DashFontDesign] = []
 
@@ -1084,16 +1174,22 @@ private final class CoreGraphicsDashCanvas: DashCanvas {
         colorSpace: CGColorSpace,
         fontProvider: DashboardRenderer,
         shadowScale: CGFloat = 1.0,
+        deviceScaleX: Double = 1.0,
+        deviceScaleY: Double = 1.0,
         customWallpaperImage: CGImage? = nil,
-        customWallpaperConfig: CustomWallpaperConfig? = nil
+        customWallpaperConfig: CustomWallpaperConfig? = nil,
+        customWallpaperGeneration: UInt64 = 0
     ) {
         self.ctx = ctx
         self.screen = screen
         self.colorSpace = colorSpace
         self.fontProvider = fontProvider
         self.shadowScale = max(1.0, shadowScale)
+        self.ctmScaleX = max(0.1, abs(deviceScaleX))
+        self.ctmScaleY = max(0.1, abs(deviceScaleY))
         self.customWallpaperImage = customWallpaperImage
         self.customWallpaperConfig = customWallpaperConfig
+        self.customWallpaperGeneration = customWallpaperGeneration
     }
 
     var hasCustomWallpaper: Bool {
@@ -1114,14 +1210,22 @@ private final class CoreGraphicsDashCanvas: DashCanvas {
         ctx.saveGState()
         ctx.clip(to: cgRect(rect))
         // A full-screen photo re-sampled at `.high` on every frame is one of the most expensive
-        // per-frame ops; bake it once to the exact destination pixel size and blit 1:1 afterwards.
-        let scaledWp = fontProvider.cachedScaledImage(
-            name: "wallpaper#\(UInt(bitPattern: ObjectIdentifier(img)))",
-            image: img,
-            targetWidthPx: Int((dest.width * Double(shadowScale)).rounded()),
-            targetHeightPx: Int((dest.height * Double(shadowScale)).rounded())
-        )
-        ctx.interpolationQuality = scaledWp.scaled ? .none : .high
+        // per-frame ops; bake it once to its real device-pixel size and blit with fast `.low` filtering.
+        let targetW = dest.width * ctmScaleX
+        let targetH = dest.height * ctmScaleY
+        let scaledWp: (image: CGImage, scaled: Bool)
+        if targetW.isFinite, targetH.isFinite, targetW > 0.0, targetH > 0.0 {
+            scaledWp = fontProvider.cachedScaledImage(
+                name: "__wallpaper__/\(customWallpaperGeneration)",
+                image: img,
+                targetWidthPx: Int(targetW.rounded()),
+                targetHeightPx: Int(targetH.rounded()),
+                expectedWallpaperGeneration: customWallpaperGeneration
+            )
+        } else {
+            scaledWp = (img, false)
+        }
+        ctx.interpolationQuality = scaledWp.scaled ? .low : .high
         // Flip local Y inside the flipped top-left-origin CGContext so CGImage draws right-side-up.
         ctx.translateBy(x: CGFloat(dest.x), y: CGFloat(dest.y + dest.height))
         ctx.scaleBy(x: 1, y: -1)
@@ -1132,12 +1236,17 @@ private final class CoreGraphicsDashCanvas: DashCanvas {
     func save() {
         ctx.saveGState()
         fontDesignStack.append(currentFontDesign)
+        ctmScaleStack.append((ctmScaleX, ctmScaleY))
     }
 
     func restore() {
         ctx.restoreGState()
         if let prev = fontDesignStack.popLast() {
             currentFontDesign = prev
+        }
+        if let prevScale = ctmScaleStack.popLast() {
+            ctmScaleX = prevScale.0
+            ctmScaleY = prevScale.1
         }
     }
 
@@ -1151,6 +1260,10 @@ private final class CoreGraphicsDashCanvas: DashCanvas {
 
     func scale(sx: Double, sy: Double) {
         ctx.scaleBy(x: CGFloat(sx), y: CGFloat(sy))
+        if sx.isFinite, sy.isFinite {
+            ctmScaleX *= max(0.01, abs(sx))
+            ctmScaleY *= max(0.01, abs(sy))
+        }
     }
 
     func clipRect(rect: DashRect) {
@@ -1474,25 +1587,47 @@ private final class CoreGraphicsDashCanvas: DashCanvas {
         alpha: Double,
         additive: Bool
     ) {
-        guard alpha > 0.004, width > 0.0, height > 0.0,
+        guard alpha > 0.004, width.isFinite, height.isFinite, width > 0.0, height > 0.0,
               let img = fontProvider.loadImage(named: name) else { return }
-        // Blit a pre-scaled copy when the destination size differs from the source bitmap, so a
-        // per-frame `.high` resample of a large live2D plate never lands on the hot path.
-        let pxW = Int((width * scaleX * Double(shadowScale)).rounded())
-        let pxH = Int((height * scaleY * Double(shadowScale)).rounded())
-        let scaled = fontProvider.cachedScaledImage(
-            name: name,
-            image: img,
-            targetWidthPx: pxW,
-            targetHeightPx: pxH
-        )
+        // Only pre-scale static sprites with steady 1:1 local scale (allows ±1 mirror flips).
+        // Never cache dynamic `__nav_map_backdrop` tiles (same name, changing tile contents) or
+        // continuously breathing/scaling Live2D sprites (which would thrash the scaled cache).
+        let isDynamicBackdrop = (name == "__nav_map_backdrop")
+        let isSteadyUnitScale = scaleX.isFinite && scaleY.isFinite
+            && abs(abs(scaleX) - 1.0) <= 1e-4
+            && abs(abs(scaleY) - 1.0) <= 1e-4
+        let scaled: (image: CGImage, scaled: Bool)
+        if !isDynamicBackdrop && isSteadyUnitScale {
+            let targetW = width * abs(scaleX) * ctmScaleX
+            let targetH = height * abs(scaleY) * ctmScaleY
+            if targetW.isFinite, targetH.isFinite, targetW > 0.0, targetH > 0.0 {
+                scaled = fontProvider.cachedScaledImage(
+                    name: name,
+                    image: img,
+                    targetWidthPx: Int(targetW.rounded()),
+                    targetHeightPx: Int(targetH.rounded())
+                )
+            } else {
+                scaled = (img, false)
+            }
+        } else {
+            scaled = (img, false)
+        }
         let drawImage = scaled.image
         ctx.saveGState()
         ctx.setAlpha(CGFloat(dClamp(alpha, 0.0, 1.0)))
         if additive {
             ctx.setBlendMode(.plusLighter)
         }
-        ctx.interpolationQuality = scaled.scaled ? .none : .high
+        // Keep anti-aliased interpolation on rotated sprites/maps (never nearest-neighbor `.none`),
+        // and use fast bilinear `.low` on unrotated 1:1 pre-scaled bitmaps to avoid subpixel shimmer.
+        if isDynamicBackdrop || !scaled.scaled {
+            ctx.interpolationQuality = .high
+        } else if abs(rotationDeg) > 1e-4 {
+            ctx.interpolationQuality = .medium
+        } else {
+            ctx.interpolationQuality = .low
+        }
         ctx.translateBy(x: CGFloat(cx), y: CGFloat(cy))
         if rotationDeg != 0.0 {
             ctx.rotate(by: CGFloat(rotationDeg * .pi / 180.0))
