@@ -4051,6 +4051,9 @@ class DashboardRuntime private constructor(private val appContext: Context) {
                     drawKeepouts
                 )
                 if (shouldSendNinebot) {
+                    // Feed the engine's own per-frame CPU cost into the stream stats so the periodic
+                    // summary reports render p50/p95 alongside frame-byte p50/p95.
+                    streamer.noteRenderMs(renderer.lastRenderMs)
                     streamer.submitFrame(bmp)
                 }
                 if (appForeground) {
