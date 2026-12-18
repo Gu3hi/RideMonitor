@@ -63,6 +63,7 @@ object BMSDriverRegistry {
         BMSKind.YANYANG -> YanyangBMSDriver()
         BMSKind.LANBAO -> LanbaoBMSDriver(lanbaoMatchCode)
         BMSKind.LUXING -> LuxingBMSDriver()
+        BMSKind.LSD -> LSDMeterBMSDriver()
     }
 
     fun profile(kind: BMSKind): BMSBLEProfile = when (kind) {
@@ -75,6 +76,7 @@ object BMSDriverRegistry {
         BMSKind.YANYANG -> YanyangBMSDriver.BLE_PROFILE
         BMSKind.LANBAO -> LanbaoBMSDriver.BLE_PROFILE
         BMSKind.LUXING -> LuxingBMSDriver.BLE_PROFILE
+        BMSKind.LSD -> LSDMeterBMSDriver.BLE_PROFILE
     }
 
     fun inferKind(device: BLEDiscoveredDevice): Pair<BMSKind, Int>? {
@@ -168,7 +170,8 @@ class AutoDetectBMSDriver(
             TianPowerBMSDriver(),
             YanyangBMSDriver(),
             LanbaoBMSDriver(lanbaoMatchCode),
-            LuxingBMSDriver(requireActiveProbeBeforeLock = true)
+            LuxingBMSDriver(requireActiveProbeBeforeLock = true),
+            LSDMeterBMSDriver()
         )
     }
 
@@ -227,7 +230,24 @@ class AutoDetectBMSDriver(
         }
         val orderedKinds = if (excludeLuxing) baseOrderedKinds.filter { it != BMSKind.LUXING } else baseOrderedKinds
 
-        candidates = orderedKinds.map { k ->
+        // 里德 (LSD-frame) meters share the `FF00` / `FFE0` UART bridge with other drivers, so they
+        // are appended as the last probe instead of being interleaved into every branch: name-matched
+        // devices get probed first, everything else only reaches this driver after the others fail.
+        // Dedicated single-driver branches (e.g. ANT on FFE2/FFE4) are left untouched so polling
+        // stays locked on that driver.
+        val probeOrder: List<BMSKind> = if (orderedKinds.size <= 1) {
+            orderedKinds
+        } else {
+            val base = orderedKinds.filter { it != BMSKind.LSD }.toMutableList()
+            if (LSDMeterBMSDriver.looksLikeLSDMeterDeviceName(rawName)) {
+                base.add(0, BMSKind.LSD)
+            } else {
+                base.add(BMSKind.LSD)
+            }
+            base
+        }
+
+        candidates = probeOrder.map { k ->
             val d = if (k == BMSKind.LUXING) {
                 LuxingBMSDriver(requireActiveProbeBeforeLock = true)
             } else {
@@ -263,7 +283,7 @@ class AutoDetectBMSDriver(
 
         val probeRef = if (lastProbeSwitchUptimeSec > 0.0) lastProbeSwitchUptimeSec else connectedAtUptimeSec
         if (candidates.size > 1 && uptimeSec - probeRef >= 2.0) {
-            if (candidates[probeIndex].kind == BMSKind.LUXING) {
+            if (candidates[probeIndex].kind == BMSKind.LUXING || candidates[probeIndex].kind == BMSKind.LSD) {
                 candidates[probeIndex].reset()
             }
             lastProbeSwitchUptimeSec = uptimeSec
