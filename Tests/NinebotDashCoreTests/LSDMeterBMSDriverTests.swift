@@ -60,6 +60,7 @@ final class LSDMeterBMSDriverTests: XCTestCase {
         designRaw: UInt32 = 2000,
         cycles: UInt16 = 123,
         mosByte: UInt8 = 0x03,
+        protectBits: UInt32 = 0,
         errorBits: UInt32 = 0,
         balanceBits: UInt32 = 0
     ) -> [UInt8] {
@@ -79,7 +80,7 @@ final class LSDMeterBMSDriverTests: XCTestCase {
         put32(&payload, 35, designRaw)
         put16(&payload, 39, cycles)
         payload[41] = 98
-        put32(&payload, 42, 0)
+        put32(&payload, 42, protectBits)
         put32(&payload, 46, errorBits)
         payload[50] = 2
         put32(&payload, 51, balanceBits)
@@ -471,6 +472,99 @@ final class LSDMeterBMSDriverTests: XCTestCase {
         let zeroFrame = Self.lsdFrame(opcode: LSDMeterBMSDriver.opCapacityInfo, payload: [0, 0, 0, 0])
         _ = driver.ingestNotification(zeroFrame, into: &zero, now: Date(), uptime: 2.0)
         XCTAssertNil(zero.designCapacityAh)
+    }
+
+    func testMetadataAndCellTimeoutNeverStarveBasicPolling() {
+        let driver = LSDMeterBMSDriver()
+        _ = driver.initialHandshakeFrames()
+        var telemetry = BMSTelemetry()
+        let reply = Self.lsdFrame(opcode: LSDMeterBMSDriver.opBasic, payload: Self.basicPayload())
+        _ = driver.ingestNotification(reply, into: &telemetry, now: Date(), uptime: 0.1)
+
+        var sentOpcodes: [UInt16] = []
+        var lastValid: TimeInterval = 0.1
+        var now = 0.2
+        while now < 15.0 {
+            let frames = driver.nextPollFrames(
+                uptime: now,
+                connectedAtUptime: 0,
+                lastValidFrameUptime: lastValid,
+                lastPollUptime: nil,
+                pollIntervalSec: 0.5
+            )
+            for frame in frames {
+                let bytes = [UInt8](frame)
+                let op = UInt16(bytes[6]) << 8 | UInt16(bytes[7])
+                sentOpcodes.append(op)
+                // Simulate a pure coulomb meter that only replies to BASIC (never to VERSION/STRING/CAPACITY/CELL).
+                if op == LSDMeterBMSDriver.opBasic {
+                    let basicReply = Self.lsdFrame(opcode: op, payload: Self.basicPayload())
+                    _ = driver.ingestNotification(basicReply, into: &telemetry, now: Date(), uptime: now + 0.05)
+                    lastValid = now + 0.05
+                }
+            }
+            now += 0.25
+        }
+
+        XCTAssertEqual(sentOpcodes.filter { $0 == LSDMeterBMSDriver.opVersion }.count, 1)
+        XCTAssertEqual(sentOpcodes.filter { $0 == LSDMeterBMSDriver.opBatteryStringNum }.count, 1)
+        XCTAssertEqual(sentOpcodes.filter { $0 == LSDMeterBMSDriver.opCapacityInfo }.count, 1)
+        XCTAssertEqual(sentOpcodes.filter { $0 == LSDMeterBMSDriver.opCell }.count, 1)
+        XCTAssertGreaterThan(sentOpcodes.filter { $0 == LSDMeterBMSDriver.opBasic }.count, 4)
+    }
+
+    func testChargingProtectBitDoesNotTriggerFaultSummary() {
+        let (driver, tel0) = Self.driverWithHandshake()
+        var telemetry = tel0
+
+        let chargingOnly = Self.lsdFrame(
+            opcode: LSDMeterBMSDriver.opBasic,
+            payload: Self.basicPayload(protectBits: LSDMeterBMSDriver.protectBitCharging)
+        )
+        _ = driver.ingestNotification(chargingOnly, into: &telemetry, now: Date(), uptime: 2.0)
+        XCTAssertNil(telemetry.faultSummary)
+
+        let chargingPlusAlarm = Self.lsdFrame(
+            opcode: LSDMeterBMSDriver.opBasic,
+            payload: Self.basicPayload(protectBits: LSDMeterBMSDriver.protectBitCharging | 0x0000_0004)
+        )
+        _ = driver.ingestNotification(chargingPlusAlarm, into: &telemetry, now: Date(), uptime: 3.0)
+        XCTAssertEqual(telemetry.faultSummary, "保护 0x00000004")
+    }
+
+    func testVendorVu16LayoutChecksumAtTailVerifiesCleanly() {
+        let (driver, tel0) = Self.driverWithHandshake()
+        var telemetry = tel0
+        let payload = Self.basicPayload()
+        var frame: [UInt8] = [
+            0x4C, 0x53, 0x44,
+            0x0D, 0x0A, 0x00,
+            0x00, 0x00,
+            UInt8((payload.count >> 8) & 0xFF), UInt8(payload.count & 0xFF)
+        ]
+        frame.append(contentsOf: payload)
+        var baseSum = 0
+        for b in frame { baseSum = (baseSum + Int(b)) & 0xFFFF }
+        // 2 extra non-zero bytes before the checksum, then sum16(0 ..< 10 + len) at candidate - 4, then CRLF.
+        frame.append(contentsOf: [0xAB, 0xCD])
+        frame.append(UInt8((baseSum >> 8) & 0xFF))
+        frame.append(UInt8(baseSum & 0xFF))
+        frame.append(contentsOf: [0x0D, 0x0A])
+
+        let result = driver.ingestNotification(Data(frame), into: &telemetry, now: Date(), uptime: 2.0)
+        XCTAssertEqual(result.validFrames, 1)
+        XCTAssertEqual(telemetry.packVoltageVolts ?? 0, 48.2, accuracy: 0.0001)
+        XCTAssertNil(result.diagnosticMessage)
+    }
+
+    func testAutoDetectProfilePrefersFF00AndMtuForLSDDeviceName() {
+        XCTAssertTrue(AutoDetectBMSDriver.bleProfileStatic.nameHintPrefixes.contains("LDEMO"))
+        let auto = AutoDetectBMSDriver()
+        let profile = auto.bleProfile(forDeviceNameHint: "LDEMO200AC00000000")
+        XCTAssertEqual(profile.preferredServiceUUIDs.first, "FF00")
+        XCTAssertEqual(profile.preferredNotifyUUIDs.first, "FF01")
+        XCTAssertEqual(profile.preferredWriteUUIDs.first, "FF02")
+        XCTAssertFalse(profile.skipMtuRequest)
     }
 }
 

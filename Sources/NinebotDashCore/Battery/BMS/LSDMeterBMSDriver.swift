@@ -38,8 +38,8 @@ public final class LSDMeterBMSDriver: BMSDriver {
     public static let bleProfileStatic = BMSBLEProfile(
         preferredServiceUUIDs: ["FF00", "FFE0", "FFF0"],
         fallbackServiceUUIDs: [],
-        preferredNotifyUUIDs: ["FFE1", "FFF1", "FF01"],
-        preferredWriteUUIDs: ["FFE2", "FFF2", "FF02", "FFE1"],
+        preferredNotifyUUIDs: ["FF01", "FFE1", "FFF1"],
+        preferredWriteUUIDs: ["FF02", "FFE2", "FFF2", "FFE1"],
         nameHintPrefixes: ["LDEMO", "LM2", "BPT"],
         manufacturerIDs: [],
         // The vendor app requests MTU 512: the realtime reply is one ~114B notification.
@@ -75,6 +75,9 @@ public final class LSDMeterBMSDriver: BMSDriver {
     public static let minRequestIntervalSec: TimeInterval = 0.25
     public static let cellPollIntervalSec: TimeInterval = 8.0
     public static let metadataPollIntervalSec: TimeInterval = 2.0
+
+    /// Bit 24 in BASIC `protectBits` indicates normal charging-in-progress, not a protection fault.
+    public static let protectBitCharging: UInt32 = 1 << 24
 
     /// Raw temperature offsets are expressed in 0.1 K with a 273.1 K bias (`(raw - 2731) / 10` °C).
     public static let temperatureBiasTenthsKelvin = 2731
@@ -147,6 +150,8 @@ public final class LSDMeterBMSDriver: BMSDriver {
         didSendCapacityInfo = false
         declaredStringCount = nil
         hasReceivedValidDataFrame = false
+        unparsedSamples = 0
+        fallbackAcceptedSamples = 0
     }
 
     /// Meter BLE names carry the vendor category mark (e.g. `LM2209-1234`); a bare `FFE0` advertisement is
@@ -185,6 +190,8 @@ public final class LSDMeterBMSDriver: BMSDriver {
         didSendStringNum = false
         didSendCapacityInfo = false
         hasReceivedValidDataFrame = false
+        unparsedSamples = 0
+        fallbackAcceptedSamples = 0
         return [Self.basicCommand]
     }
 
@@ -230,17 +237,23 @@ public final class LSDMeterBMSDriver: BMSDriver {
 
         let basicInterval = Swift.min(Swift.max(pollIntervalSec, 0.3), 1.0)
 
-        // Metadata first: one-shot version + string-count probes, then the steady rotation.
+        // Metadata first: one-shot version / string-count / capacity probes, then steady rotation.
+        // Mark one-shot probes & cell cadence on dispatch so an unsupported opcode timing out never
+        // starves realtime BASIC polling.
         if !didSendVersion && (uptime - connectedAtUptime) >= 0.5 {
+            didSendVersion = true
             return start(Self.opVersion, Self.versionCommand)
         }
         if !didSendStringNum && (uptime - connectedAtUptime) >= 1.2 {
+            didSendStringNum = true
             return start(Self.opBatteryStringNum, Self.batteryStringNumCommand)
         }
         if !didSendCapacityInfo && (uptime - connectedAtUptime) >= 1.6 {
+            didSendCapacityInfo = true
             return start(Self.opCapacityInfo, Self.capacityInfoCommand)
         }
         if (uptime - (lastCellUptime ?? connectedAtUptime)) >= Self.cellPollIntervalSec {
+            lastCellUptime = uptime
             return start(Self.opCell, Self.cellCommand)
         }
         if (uptime - (lastBasicUptime ?? connectedAtUptime)) >= basicInterval {
@@ -299,21 +312,49 @@ public final class LSDMeterBMSDriver: BMSDriver {
 
             var totalLength = -1
             var checksumVerified = false
+            let headerPlusPayload = Self.headerLength + payloadLength
+            var baseSum = 0
+            if frameBuffer.count >= headerPlusPayload {
+                for index in 0..<headerPlusPayload { baseSum = (baseSum + Int(frameBuffer[index])) & 0xFFFF }
+            }
             for candidate in trailerCandidates {
-                for checksumOffset in [Self.headerLength + payloadLength, Self.headerLength + payloadLength + 2] {
-                    guard checksumOffset + 1 < candidate else { continue }
-                    var sum = 0
-                    for index in 0..<checksumOffset { sum = (sum + Int(frameBuffer[index])) & 0xFFFF }
-                    let wireSum = Int(frameBuffer[checksumOffset]) << 8 | Int(frameBuffer[checksumOffset + 1])
-                    if sum == wireSum {
+                let trailerStart = candidate - Self.trailer.count
+                // 1) Standard checksum at `len + 10` covering `0 ..< len + 10`.
+                if headerPlusPayload + Self.checksumLength <= trailerStart {
+                    let wireAtPayloadEnd = Int(frameBuffer[headerPlusPayload]) << 8 | Int(frameBuffer[headerPlusPayload + 1])
+                    if baseSum == wireAtPayloadEnd {
                         totalLength = candidate
                         checksumVerified = true
                         break
                     }
                 }
-                if totalLength > 0 { break }
+                // 2) Vendor `Vu = 16` layout: checksum at `candidate - 4` (`trailerStart - 2`),
+                //    matching either `sum(0 ..< len + 10)` or `sum(0 ..< trailerStart - 2)`.
+                let tailChecksumOffset = trailerStart - Self.checksumLength
+                if tailChecksumOffset > headerPlusPayload && tailChecksumOffset + Self.checksumLength <= trailerStart {
+                    let wireAtTail = Int(frameBuffer[tailChecksumOffset]) << 8 | Int(frameBuffer[tailChecksumOffset + 1])
+                    if baseSum == wireAtTail {
+                        totalLength = candidate
+                        checksumVerified = true
+                        break
+                    }
+                    var extendedSum = baseSum
+                    for index in headerPlusPayload..<tailChecksumOffset {
+                        extendedSum = (extendedSum + Int(frameBuffer[index])) & 0xFFFF
+                    }
+                    if extendedSum == wireAtTail {
+                        totalLength = candidate
+                        checksumVerified = true
+                        break
+                    }
+                }
             }
-            if totalLength < 0 { totalLength = trailerCandidates.first { $0 != baseLength } ?? -1 }
+            if totalLength < 0,
+               frameBuffer[3] == Self.srcBms,
+               frameBuffer[4] == Self.srcApp,
+               frameBuffer[5] == Self.rwRead {
+                totalLength = trailerCandidates.first { $0 != baseLength } ?? -1
+            }
 
             guard totalLength > 0 else {
                 // Wait only until the shortest padded layout could be complete.
@@ -502,13 +543,14 @@ public final class LSDMeterBMSDriver: BMSDriver {
         // once-per-session value on every 300 ms poll.
 
         let protectBits = readUInt32(payload, 42) ?? 0
+        let alarmProtectBits = protectBits & ~Self.protectBitCharging
         let errorBits = readUInt32(payload, 46) ?? 0
         let balanceBits = readUInt32(payload, 51) ?? 0
         telemetry.balancingActive = balanceBits != 0
         telemetry.faultCode = UInt64(errorBits)
         telemetry.faultSummary = errorBits != 0
             ? String(format: "故障码 0x%08X", errorBits)
-            : (protectBits != 0 ? String(format: "保护 0x%08X", protectBits) : nil)
+            : (alarmProtectBits != 0 ? String(format: "保护 0x%08X", alarmProtectBits) : nil)
 
         telemetry.detectedKind = .lsd
         telemetry.detectedProtocolLabel = "里德计量器 (e管家 / 极核)"

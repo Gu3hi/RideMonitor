@@ -213,14 +213,7 @@ fun BatterySettingsSheet(
                         options = listOf(
                             BMSKind.YANYANG to "彦阳",
                             BMSKind.LANBAO to "蓝宝",
-                            BMSKind.LUXING to "陆行"
-                        ),
-                        selected = bmsCfg.kind,
-                        onSelect = { onUpdateBmsConfig(bmsCfg.copy(kind = it)) }
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    BatteryChipRow(
-                        options = listOf(
+                            BMSKind.LUXING to "陆行",
                             BMSKind.LSD to "里德"
                         ),
                         selected = bmsCfg.kind,

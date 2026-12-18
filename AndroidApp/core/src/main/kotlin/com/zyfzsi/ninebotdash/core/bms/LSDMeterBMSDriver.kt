@@ -32,7 +32,7 @@ import kotlin.math.min
  *   structurally sane non-`len + 14` layout so measurements are not dropped; see `ingestNotification`.
  * - Addresses: `src = APP (0x0A)`, `dst = BMS (0x0D)` on requests; replies are mirrored
  *   (`src = 0x0D`, `dst = 0x0A`). `rw = 0x00` is READ, `0x10` is WRITE.
- * - Strictly read-only: the outbound whitelist holds only the four `rw = 0x00` info queries below.
+ * - Strictly read-only: the outbound whitelist holds only the five `rw = 0x00` info queries below.
  *
  * Verified request frames (byte-exact against the vendor constant table):
  * - BASIC   `4C 53 44 0A 0D 00 00 00 00 00 00 FA 0D 0A`  (opcode `0x0000`)
@@ -47,8 +47,8 @@ class LSDMeterBMSDriver : BMSDriver {
         val BLE_PROFILE = BMSBLEProfile(
             preferredServiceUUIDs = listOf("FF00", "FFE0", "FFF0"),
             fallbackServiceUUIDs = emptyList(),
-            preferredNotifyUUIDs = listOf("FFE1", "FFF1", "FF01"),
-            preferredWriteUUIDs = listOf("FFE2", "FFF2", "FF02", "FFE1"),
+            preferredNotifyUUIDs = listOf("FF01", "FFE1", "FFF1"),
+            preferredWriteUUIDs = listOf("FF02", "FFE2", "FFF2", "FFE1"),
             nameHintPrefixes = listOf("LDEMO", "LM2", "BPT"),
             manufacturerIds = emptyList(),
             // Vendor app negotiates MTU 512: the realtime reply arrives as one ~114B notification.
@@ -80,6 +80,9 @@ class LSDMeterBMSDriver : BMSDriver {
         const val REQUEST_TIMEOUT_SEC = 1.5
         const val MIN_REQUEST_INTERVAL_SEC = 0.25
         const val CELL_POLL_INTERVAL_SEC = 8.0
+
+        /** Bit 24 in BASIC `protectBits` indicates normal charging-in-progress, not a protection fault. */
+        const val PROTECT_BIT_CHARGING = 1 shl 24
 
         /** Raw temperature offsets are 0.1 K with a 273.1 K bias (`(raw - 2731) / 10` °C). */
         const val TEMPERATURE_BIAS_TENTHS_KELVIN = 2731
@@ -173,6 +176,9 @@ class LSDMeterBMSDriver : BMSDriver {
         didSendCapacityInfo = false
         declaredStringCount = null
         hasReceivedValidDataFrame = false
+        unparsedSamples = 0
+        fallbackAcceptedSamples = 0
+        diagnosticNote = null
     }
 
     override fun matchConfidence(device: BLEDiscoveredDevice): Int {
@@ -198,6 +204,9 @@ class LSDMeterBMSDriver : BMSDriver {
         didSendStringNum = false
         didSendCapacityInfo = false
         hasReceivedValidDataFrame = false
+        unparsedSamples = 0
+        fallbackAcceptedSamples = 0
+        diagnosticNote = null
         return listOf(basicCommand)
     }
 
@@ -226,23 +235,29 @@ class LSDMeterBMSDriver : BMSDriver {
 
         val basicInterval = min(max(pollIntervalSec, 0.3), 1.0)
 
-        // Metadata first: one-shot version + string-count probes, then the steady rotation.
+        // Metadata first: one-shot version / string-count / capacity probes, then steady rotation.
+        // Mark one-shot probes & cell cadence on dispatch so an unsupported opcode timing out never
+        // starves realtime BASIC polling.
         if (!didSendVersion && (uptimeSec - connectedAtUptimeSec) >= 0.5) {
+            didSendVersion = true
             pendingOpcode = OP_VERSION
             pendingSentUptimeSec = uptimeSec
             return listOf(versionCommand)
         }
         if (!didSendStringNum && (uptimeSec - connectedAtUptimeSec) >= 1.2) {
+            didSendStringNum = true
             pendingOpcode = OP_BATTERY_STRING_NUM
             pendingSentUptimeSec = uptimeSec
             return listOf(batteryStringNumCommand)
         }
         if (!didSendCapacityInfo && (uptimeSec - connectedAtUptimeSec) >= 1.6) {
+            didSendCapacityInfo = true
             pendingOpcode = OP_CAPACITY_INFO
             pendingSentUptimeSec = uptimeSec
             return listOf(capacityInfoCommand)
         }
         if ((uptimeSec - (lastCellUptimeSec ?: connectedAtUptimeSec)) >= CELL_POLL_INTERVAL_SEC) {
+            lastCellUptimeSec = uptimeSec
             pendingOpcode = OP_CELL
             pendingSentUptimeSec = uptimeSec
             return listOf(cellCommand)
@@ -316,22 +331,50 @@ class LSDMeterBMSDriver : BMSDriver {
 
             var chosenLength = -1
             var checksumVerified = false
+            val headerPlusPayload = HEADER_LENGTH + payloadLength
+            var baseSum = 0
+            if (frameBuffer.size >= headerPlusPayload) {
+                for (i in 0 until headerPlusPayload) baseSum = (baseSum + (frameBuffer[i].toInt() and 0xFF)) and 0xFFFF
+            }
             for (candidate in trailerCandidates) {
-                for (checksumOffset in intArrayOf(HEADER_LENGTH + payloadLength, HEADER_LENGTH + payloadLength + 2)) {
-                    if (checksumOffset + 1 >= candidate) continue
-                    var sum = 0
-                    for (i in 0 until checksumOffset) sum = (sum + (frameBuffer[i].toInt() and 0xFF)) and 0xFFFF
-                    val wireSum = ((frameBuffer[checksumOffset].toInt() and 0xFF) shl 8) or
-                        (frameBuffer[checksumOffset + 1].toInt() and 0xFF)
-                    if (sum == wireSum) {
+                val trailerStart = candidate - TRAILER.size
+                // 1) Standard checksum at `len + 10` covering `0 until len + 10`.
+                if (headerPlusPayload + CHECKSUM_LENGTH <= trailerStart) {
+                    val wireAtPayloadEnd = ((frameBuffer[headerPlusPayload].toInt() and 0xFF) shl 8) or
+                        (frameBuffer[headerPlusPayload + 1].toInt() and 0xFF)
+                    if (baseSum == wireAtPayloadEnd) {
                         chosenLength = candidate
                         checksumVerified = true
                         break
                     }
                 }
-                if (chosenLength > 0) break
+                // 2) Vendor `Vu = 16` layout: checksum at `candidate - 4` (`trailerStart - 2`),
+                //    matching either `sum(0 until len + 10)` or `sum(0 until trailerStart - 2)`.
+                val tailChecksumOffset = trailerStart - CHECKSUM_LENGTH
+                if (tailChecksumOffset > headerPlusPayload && tailChecksumOffset + CHECKSUM_LENGTH <= trailerStart) {
+                    val wireAtTail = ((frameBuffer[tailChecksumOffset].toInt() and 0xFF) shl 8) or
+                        (frameBuffer[tailChecksumOffset + 1].toInt() and 0xFF)
+                    if (baseSum == wireAtTail) {
+                        chosenLength = candidate
+                        checksumVerified = true
+                        break
+                    }
+                    var extendedSum = baseSum
+                    for (i in headerPlusPayload until tailChecksumOffset) {
+                        extendedSum = (extendedSum + (frameBuffer[i].toInt() and 0xFF)) and 0xFFFF
+                    }
+                    if (extendedSum == wireAtTail) {
+                        chosenLength = candidate
+                        checksumVerified = true
+                        break
+                    }
+                }
             }
-            if (chosenLength < 0) {
+            if (chosenLength < 0 &&
+                (frameBuffer[3].toInt() and 0xFF) == SRC_BMS &&
+                (frameBuffer[4].toInt() and 0xFF) == SRC_APP &&
+                (frameBuffer[5].toInt() and 0xFF) == RW_READ
+            ) {
                 chosenLength = trailerCandidates.firstOrNull { it != baseLength } ?: -1
             }
 
@@ -491,6 +534,7 @@ class LSDMeterBMSDriver : BMSDriver {
         }
 
         val protectBits = readU32(payload, 42) ?: 0
+        val alarmProtectBits = protectBits and PROTECT_BIT_CHARGING.inv()
         val errorBits = readU32(payload, 46) ?: 0
         val balanceBits = readU32(payload, 51) ?: 0
 
@@ -513,7 +557,7 @@ class LSDMeterBMSDriver : BMSDriver {
             faultCode = errorBits.toLong() and 0xFFFFFFFFL,
             faultSummary = when {
                 errorBits != 0 -> String.format("故障码 0x%08X", errorBits)
-                protectBits != 0 -> String.format("保护 0x%08X", protectBits)
+                alarmProtectBits != 0 -> String.format("保护 0x%08X", alarmProtectBits)
                 else -> null
             },
             detectedKind = BMSKind.LSD,

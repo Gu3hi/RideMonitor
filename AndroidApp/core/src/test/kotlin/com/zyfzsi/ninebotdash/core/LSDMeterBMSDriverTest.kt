@@ -69,6 +69,7 @@ class LSDMeterBMSDriverTest {
         designRaw: Int = 2000,
         cycles: Int = 123,
         mosByte: Int = 0x03,
+        protectBits: Int = 0,
         errorBits: Int = 0,
         balanceBits: Int = 0
     ): ByteArray {
@@ -88,7 +89,7 @@ class LSDMeterBMSDriverTest {
         put32(payload, 35, designRaw)
         put16(payload, 39, cycles)
         payload[41] = 98
-        put32(payload, 42, 0)
+        put32(payload, 42, protectBits)
         put32(payload, 46, errorBits)
         payload[50] = 2
         put32(payload, 51, balanceBits)
@@ -472,5 +473,93 @@ class LSDMeterBMSDriverTest {
             2.0
         ).first
         assertEquals(null, zero.designCapacityAh)
+    }
+
+    @Test
+    fun metadataAndCellTimeoutNeverStarveBasicPolling() {
+        val driver = LSDMeterBMSDriver()
+        driver.initialHandshakeFrames()
+        var tel = BMSTelemetry()
+        tel = driver.ingestNotification(
+            lsdFrame(LSDMeterBMSDriver.OP_BASIC, basicPayload()), tel, 1_000L, 0.1
+        ).first
+
+        val sent = ArrayList<Int>()
+        var lastValid = 0.1
+        var now = 0.2
+        while (now < 15.0) {
+            for (frame in driver.nextPollFrames(now, 0.0, lastValid, null, 0.5)) {
+                val op = ((frame[6].toInt() and 0xFF) shl 8) or (frame[7].toInt() and 0xFF)
+                sent.add(op)
+                // Simulate a pure coulomb meter that only replies to BASIC (never to VERSION/STRING/CAPACITY/CELL).
+                if (op == LSDMeterBMSDriver.OP_BASIC) {
+                    tel = driver.ingestNotification(
+                        lsdFrame(op, basicPayload()), tel, 1_000L, now + 0.05
+                    ).first
+                    lastValid = now + 0.05
+                }
+            }
+            now += 0.25
+        }
+
+        assertEquals(1, sent.count { it == LSDMeterBMSDriver.OP_VERSION })
+        assertEquals(1, sent.count { it == LSDMeterBMSDriver.OP_BATTERY_STRING_NUM })
+        assertEquals(1, sent.count { it == LSDMeterBMSDriver.OP_CAPACITY_INFO })
+        assertEquals(1, sent.count { it == LSDMeterBMSDriver.OP_CELL })
+        assertTrue(sent.count { it == LSDMeterBMSDriver.OP_BASIC } > 4)
+    }
+
+    @Test
+    fun chargingProtectBitDoesNotTriggerFaultSummary() {
+        val (driver, tel0) = driverWithHandshake()
+        val (chargingTel, _) = driver.ingestNotification(
+            lsdFrame(LSDMeterBMSDriver.OP_BASIC, basicPayload(protectBits = LSDMeterBMSDriver.PROTECT_BIT_CHARGING)),
+            tel0, 1_000L, 2.0
+        )
+        assertNull(chargingTel.faultSummary)
+
+        val (alarmTel, _) = driver.ingestNotification(
+            lsdFrame(
+                LSDMeterBMSDriver.OP_BASIC,
+                basicPayload(protectBits = LSDMeterBMSDriver.PROTECT_BIT_CHARGING or 0x0000_0004)
+            ),
+            chargingTel, 2_000L, 3.0
+        )
+        assertEquals("保护 0x00000004", alarmTel.faultSummary)
+    }
+
+    @Test
+    fun vendorVu16LayoutChecksumAtTailVerifiesCleanly() {
+        val (driver, tel0) = driverWithHandshake()
+        val payload = basicPayload()
+        val frame = ArrayList<Byte>(10 + payload.size + 6)
+        frame.add(0x4C.toByte()); frame.add(0x53.toByte()); frame.add(0x44.toByte())
+        frame.add(0x0D.toByte()); frame.add(0x0A.toByte()); frame.add(0x00.toByte())
+        frame.add(0x00.toByte()); frame.add(0x00.toByte())
+        frame.add(((payload.size shr 8) and 0xFF).toByte()); frame.add((payload.size and 0xFF).toByte())
+        payload.forEach { frame.add(it) }
+        var baseSum = 0
+        frame.forEach { baseSum = (baseSum + (it.toInt() and 0xFF)) and 0xFFFF }
+        // 2 extra non-zero bytes before the checksum, then sum16(0 until 10 + len) at candidate - 4, then CRLF.
+        frame.add(0xAB.toByte()); frame.add(0xCD.toByte())
+        frame.add(((baseSum shr 8) and 0xFF).toByte())
+        frame.add((baseSum and 0xFF).toByte())
+        frame.add(0x0D.toByte()); frame.add(0x0A.toByte())
+
+        val (tel, result) = driver.ingestNotification(frame.toByteArray(), tel0, 1_000L, 2.0)
+        assertEquals(1, result.validFrames)
+        assertEquals(48.2, tel.packVoltageVolts ?: 0.0, 0.0001)
+        assertNull(result.diagnosticMessage)
+    }
+
+    @Test
+    fun autoDetectProfilePrefersFF00AndMtuForLSDDeviceName() {
+        assertTrue(AutoDetectBMSDriver.BLE_PROFILE.nameHintPrefixes.contains("LDEMO"))
+        val auto = AutoDetectBMSDriver()
+        val profile = auto.bleProfileForDeviceNameHint("LDEMO200AC00000000")
+        assertEquals("FF00", profile.preferredServiceUUIDs.first())
+        assertEquals("FF01", profile.preferredNotifyUUIDs.first())
+        assertEquals("FF02", profile.preferredWriteUUIDs.first())
+        assertFalse(profile.skipMtuRequest)
     }
 }

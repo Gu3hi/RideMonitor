@@ -116,7 +116,7 @@ class AutoDetectBMSDriver(
             fallbackServiceUUIDs = emptyList(),
             preferredNotifyUUIDs = listOf("FFE1", "FF01", "FFF1"),
             preferredWriteUUIDs = listOf("FFE1", "FF02", "FFF2", "FFE2"),
-            nameHintPrefixes = listOf("JK-", "JK_", "JKBMS", "JBD-", "ANT-BLE", "ANT_BLE", "ANTBMS", "ANT-", "ANT_", "蚂蚁", "DL-", "TP_", "YY-", "YY_", "YYBMS", "YANYANG", "彦阳", "NIU_", "BLUEBABE", "BLUE", "LB", "蓝宝", "EM2APP", "EM02"),
+            nameHintPrefixes = listOf("JK-", "JK_", "JKBMS", "JBD-", "ANT-BLE", "ANT_BLE", "ANTBMS", "ANT-", "ANT_", "蚂蚁", "DL-", "TP_", "YY-", "YY_", "YYBMS", "YANYANG", "彦阳", "NIU_", "BLUEBABE", "BLUE", "LB", "蓝宝", "EM2APP", "EM02", "LDEMO", "LM2", "BPT"),
             manufacturerIds = listOf(0x0B65, 0x4B4A, 0x0102, 0x0104, 0x0107, 0x0302, 0x0303, 0x0402),
             skipMtuRequest = true,
             allowAnyNotifyCharacteristicFallback = true,
@@ -125,6 +125,13 @@ class AutoDetectBMSDriver(
 
         private val BLE_PROFILE_PREFER_FFE2_WRITE = BLE_PROFILE.copy(
             preferredWriteUUIDs = listOf("FFE2", "FFE1", "FF02", "FFF2")
+        )
+
+        private val BLE_PROFILE_PREFER_FF00_LSD = BLE_PROFILE.copy(
+            preferredServiceUUIDs = listOf("FF00", "FFE0", "FFF0"),
+            preferredNotifyUUIDs = listOf("FF01", "FFE1", "FFF1"),
+            preferredWriteUUIDs = listOf("FF02", "FFE2", "FFF2", "FFE1"),
+            skipMtuRequest = false
         )
     }
 
@@ -142,6 +149,9 @@ class AutoDetectBMSDriver(
 
     override fun bleProfileForDeviceNameHint(nameHint: String): BMSBLEProfile {
         val rawName = nameHint.trim()
+        if (LSDMeterBMSDriver.looksLikeLSDMeterDeviceName(rawName)) {
+            return BLE_PROFILE_PREFER_FF00_LSD
+        }
         val upperName = rawName.uppercase()
         val looksYanyang = upperName.startsWith("YY-") || upperName.startsWith("YY_") ||
             upperName.contains("YYBMS") || upperName.contains("YANYANG") ||

@@ -116,7 +116,7 @@ return (t[t.length - 4] << 8 | t[t.length - 3]) === o;
 | 35 | uint32 | 厂商不用 | 早期误判为设计容量 | **不采用** |
 | 39 | uint16 | — | 循环次数 | `cycleCount` |
 | 41 | uint8 | — | SOH % | 不入遥测（公共模型无该字段） |
-| 42 | uint32 | 位域 | 保护字，bit24 = 充电中 | `faultSummary` 兜底 |
+| 42 | uint32 | 位域 | 保护字，bit24 = 充电中 | `faultSummary` 兜底（屏蔽 `bit24` 充电位，不误报保护告警） |
 | 46 | uint32 | 位域 | 故障字 | `faultCode` / `faultSummary` |
 | 50 | uint8 | — | 电池类型枚举 | 不入遥测 |
 | 51 | uint32 | 位域 | 均衡位 | `balancingActive = != 0` |
@@ -170,6 +170,6 @@ CELL（`0x0001`）为逐个 2 字节大端毫伏；`0x0000` 视为未装位，�
 
 ## 验证
 
-- Kotlin 单测 21 条 / Swift 单测 21 条（一一对应）：五条请求帧与厂商常量逐字节一致、BASIC 全字段解码、充/放电符号与功率方向、故障字、单体压差、分片重组、噪声重同步、坏校验和重同步 + 十六进制诊断、回环帧隔离、只读白名单、名称匹配与置信度、自动探测锁定、轮询节拍（元数据各一次）、`len + 16` 填充回包解码、`0x000E` 容量读回（23 Ah / 17.74 Ah）与短包 / 全零包防御。
+- Kotlin 单测 25 条 / Swift 单测 25 条（一一对应）：五条请求帧与厂商常量逐字节一致、BASIC 全字段解码、充/放电符号与功率方向、故障字与充电位屏蔽、单体压差、分片重组、噪声重同步、坏校验和重同步 + 十六进制诊断、回环帧隔离、只读白名单、名称匹配与置信度、自动探测锁定与 `FF00`/MTU profile 选择、轮询节拍（元数据各一次且超时不饿死 BASIC）、`len + 16` 填充及厂商 `Vu = 16` 尾部校验回包解码、`0x000E` 容量读回（23 Ah / 17.74 Ah）与短包 / 全零包防御。
 - 单测位置：`AndroidApp/core/src/test/kotlin/com/zyfzsi/ninebotdash/core/LSDMeterBMSDriverTest.kt`、`Tests/NinebotDashCoreTests/LSDMeterBMSDriverTests.swift`。
 - 实车回归（Android，极核 AE5 + 里德 `LDEMO` 计量器）：连接后 1s 内出实时电压 / 电流 / SOC / 温度，容量与剩余容量来自 `0x000E`，与厂商 App 显示一致（73.11 V / 77 % / 23 Ah / 剩余 17.74 Ah / 14.4 ℃）。

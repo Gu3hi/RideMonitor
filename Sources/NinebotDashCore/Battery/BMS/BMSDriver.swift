@@ -153,7 +153,7 @@ public final class AutoDetectBMSDriver: BMSDriver {
         fallbackServiceUUIDs: [],
         preferredNotifyUUIDs: ["FFE1", "FF01", "FFF1"],
         preferredWriteUUIDs: ["FFE1", "FF02", "FFF2", "FFE2"],
-        nameHintPrefixes: ["JK-", "JK_", "JKBMS", "JBD-", "ANT-BLE", "ANT_BLE", "ANTBMS", "ANT-", "ANT_", "蚂蚁", "DL-", "TP_", "YY-", "YY_", "YYBMS", "YANYANG", "彦阳", "NIU_", "BLUEBABE", "BLUE", "LB", "蓝宝", "EM2APP", "EM02", "LM2", "BPT"],
+        nameHintPrefixes: ["JK-", "JK_", "JKBMS", "JBD-", "ANT-BLE", "ANT_BLE", "ANTBMS", "ANT-", "ANT_", "蚂蚁", "DL-", "TP_", "YY-", "YY_", "YYBMS", "YANYANG", "彦阳", "NIU_", "BLUEBABE", "BLUE", "LB", "蓝宝", "EM2APP", "EM02", "LDEMO", "LM2", "BPT"],
         manufacturerIDs: [0x0B65, 0x4B4A, 0x0102, 0x0104, 0x0107, 0x0302, 0x0303, 0x0402],
         skipMtuRequest: true,
         allowAnyNotifyCharacteristicFallback: true,
@@ -168,6 +168,18 @@ public final class AutoDetectBMSDriver: BMSDriver {
         nameHintPrefixes: bleProfileStatic.nameHintPrefixes,
         manufacturerIDs: bleProfileStatic.manufacturerIDs,
         skipMtuRequest: true,
+        allowAnyNotifyCharacteristicFallback: true,
+        additionalChannels: ANTBMSDriver.additionalChannels
+    )
+
+    private static let bleProfilePreferFF00LSD = BMSBLEProfile(
+        preferredServiceUUIDs: ["FF00", "FFE0", "FFF0"],
+        fallbackServiceUUIDs: [],
+        preferredNotifyUUIDs: ["FF01", "FFE1", "FFF1"],
+        preferredWriteUUIDs: ["FF02", "FFE2", "FFF2", "FFE1"],
+        nameHintPrefixes: bleProfileStatic.nameHintPrefixes,
+        manufacturerIDs: bleProfileStatic.manufacturerIDs,
+        skipMtuRequest: false,
         allowAnyNotifyCharacteristicFallback: true,
         additionalChannels: ANTBMSDriver.additionalChannels
     )
@@ -188,6 +200,9 @@ public final class AutoDetectBMSDriver: BMSDriver {
 
     public func bleProfile(forDeviceNameHint nameHint: String) -> BMSBLEProfile {
         let rawName = nameHint.trimmingCharacters(in: .whitespacesAndNewlines)
+        if LSDMeterBMSDriver.looksLikeLSDMeterDeviceName(rawName) {
+            return Self.bleProfilePreferFF00LSD
+        }
         let upperName = rawName.uppercased()
         let looksYanyang = upperName.hasPrefix("YY-") || upperName.hasPrefix("YY_")
             || upperName.contains("YYBMS") || upperName.contains("YANYANG")
