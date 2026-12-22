@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		5E1A39F80179375B31B4CF03 /* MonitorCityWeather.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1A39F80179375B31B4CF13; };
+		5E1A39F80179375B31B4CF02 /* DeviceMonitoringView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1A39F80179375B31B4CF12; };
+		5E1A39F80179375B31B4CF01 /* DeviceMonitorPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1A39F80179375B31B4CF11; };
+		5E1A39F80179375B31B4CF04 /* RideReportData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1A39F80179375B31B4CF14; };
+		5E1A39F80179375B31B4CF05 /* RideReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1A39F80179375B31B4CF15; };
 		2CA16B31FED43AAEFC452DCE /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 992E5E25203626C8BFB9D8E9 /* Assets.xcassets */; };
 		971FB0E70BBDC99E4F43F2D8 /* AppUpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 143B67FF123FA0AEEA82E792 /* AppUpdateChecker.swift */; };
 		D42CFA9169109E416D8DEA72 /* NinebotBLEAdvertisement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87E9A40B495DD34B0FA6BF10 /* NinebotBLEAdvertisement.swift */; };
@@ -262,6 +267,11 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		5E1A39F80179375B31B4CF13 /* MonitorCityWeather.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MonitorCityWeather.swift"; path = "iOSApp/MonitorCityWeather.swift"; sourceTree = "<group>"; };
+		5E1A39F80179375B31B4CF12 /* DeviceMonitoringView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeviceMonitoringView.swift"; path = "iOSApp/DeviceMonitoringView.swift"; sourceTree = "<group>"; };
+		5E1A39F80179375B31B4CF11 /* DeviceMonitorPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeviceMonitorPolicy.swift"; path = "iOSApp/DeviceMonitorPolicy.swift"; sourceTree = "<group>"; };
+		5E1A39F80179375B31B4CF14 /* RideReportData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RideReportData.swift"; path = "iOSApp/RideReportData.swift"; sourceTree = "<group>"; };
+		5E1A39F80179375B31B4CF15 /* RideReportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RideReportView.swift"; path = "iOSApp/RideReportView.swift"; sourceTree = "<group>"; };
 		5CFA092228951739AEBA7652 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "iOSApp/Info.plist"; sourceTree = "<group>"; };
 		992E5E25203626C8BFB9D8E9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = "Assets.xcassets"; path = "iOSApp/Assets.xcassets"; sourceTree = "<group>"; };
 		F062CD4F08FC9E92F14C4268 /* NinebotDash.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "NinebotDash.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -786,6 +796,11 @@
 				767E2B707D2AAEE97C8C2E53 /* BLESettingsView.swift */,
 				D5D25D7CC78D03919015C035 /* BackgroundKeepAlive.swift */,
 				CC8D4A1C4E4E31D97DE5B197 /* BatterySettingsView.swift */,
+				5E1A39F80179375B31B4CF13 /* MonitorCityWeather.swift */,
+				5E1A39F80179375B31B4CF12 /* DeviceMonitoringView.swift */,
+				5E1A39F80179375B31B4CF11 /* DeviceMonitorPolicy.swift */,
+				5E1A39F80179375B31B4CF14 /* RideReportData.swift */,
+				5E1A39F80179375B31B4CF15 /* RideReportView.swift */,
 				4CB583DC71C744CFF1BCDD0C /* ContentView.swift */,
 				6AA45959B827CC7286577649 /* CoreBluetoothTransport.swift */,
 				57BFCA57BC2C61120809B874 /* CustomWallpaperEditorView.swift */,
@@ -1119,6 +1134,11 @@
 				AB983DA949AEFDB71E10EDA4 /* BLESettingsView.swift in Sources */,
 				121BB59A3B8FE0E87202D3FD /* BackgroundKeepAlive.swift in Sources */,
 				F7512BCCE0158778A0EDB5BF /* BatterySettingsView.swift in Sources */,
+				5E1A39F80179375B31B4CF03 /* MonitorCityWeather.swift in Sources */,
+				5E1A39F80179375B31B4CF02 /* DeviceMonitoringView.swift in Sources */,
+				5E1A39F80179375B31B4CF01 /* DeviceMonitorPolicy.swift in Sources */,
+				5E1A39F80179375B31B4CF04 /* RideReportData.swift in Sources */,
+				5E1A39F80179375B31B4CF05 /* RideReportView.swift in Sources */,
 				107902592732E1CC5DC04AA4 /* ContentView.swift in Sources */,
 				7700BF7AD9821E2EF80CBBAB /* CoreBluetoothTransport.swift in Sources */,
 				E03364841312587357CF2AB4 /* CustomWallpaperEditorView.swift in Sources */,
@@ -1183,7 +1203,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 35;
+				CURRENT_PROJECT_VERSION = 51;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iOSApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -1192,7 +1212,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.7.2;
-				PRODUCT_BUNDLE_IDENTIFIER = com.zyfzsi.ninebotdash;
+				PRODUCT_BUNDLE_IDENTIFIER = com.gushi.ridemonitor;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
@@ -1205,7 +1225,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 35;
+				CURRENT_PROJECT_VERSION = 51;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iOSApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -1214,7 +1234,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.7.2;
-				PRODUCT_BUNDLE_IDENTIFIER = com.zyfzsi.ninebotdash;
+				PRODUCT_BUNDLE_IDENTIFIER = com.gushi.ridemonitor;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;

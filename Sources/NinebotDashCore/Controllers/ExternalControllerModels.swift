@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -460,6 +461,7 @@ public struct ExternalControllerTelemetry: Sendable, Equatable {
     public var tripAvgSpeedKmh: Double = 0
     public var tripDurationSec: TimeInterval = 0
 
+    public var rideFieldStamps: [String: Date] = [:]
     public var lastSpeedUpdatedAt: Date?
     public var lastSpeedUpdatedUptime: TimeInterval?
     public var lastUpdatedAt: Date?
@@ -494,6 +496,7 @@ public struct ExternalControllerTelemetry: Sendable, Equatable {
         gear = nil
         brakeActive = nil
         faultFlags = nil
+        rideFieldStamps.removeAll()
         lastSpeedUpdatedAt = nil
         lastSpeedUpdatedUptime = nil
     }

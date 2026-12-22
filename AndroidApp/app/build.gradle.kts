@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor (Android reference build, not validated).
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
@@ -47,7 +48,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.zyfzsi.ninebotdash"
+        applicationId = "com.gushi.ridemonitor.android"
         minSdk = 26
         targetSdk = 35
         versionCode = 35

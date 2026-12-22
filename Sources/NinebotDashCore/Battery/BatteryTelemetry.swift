@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -31,6 +32,7 @@ public enum BatteryVoltagePlatform: String, CaseIterable, Codable, Sendable, Ide
     case v48 = "48v"
     case v60 = "60v"
     case v72 = "72v"
+    case v76 = "76v"
 
     public var id: String { rawValue }
 
@@ -40,6 +42,7 @@ public enum BatteryVoltagePlatform: String, CaseIterable, Codable, Sendable, Ide
         case .v48: return "48V"
         case .v60: return "60V"
         case .v72: return "72V"
+        case .v76: return "76V"
         }
     }
 
@@ -49,6 +52,7 @@ public enum BatteryVoltagePlatform: String, CaseIterable, Codable, Sendable, Ide
         case .v48: return 48
         case .v60: return 60
         case .v72: return 72
+        case .v76: return 76
         }
     }
 }

@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -1246,27 +1247,38 @@ public final class APTControllerDriver: ExternalControllerDriver {
 
             telemetry.detectedProtocolLabel = label
             telemetry.packVoltageVolts = sample.voltageVolts
+            telemetry.rideFieldStamps["packVoltageVolts"] = now
             telemetry.lineCurrentAmps = sample.busCurrentAmps
+            telemetry.rideFieldStamps["lineCurrentAmps"] = now
             let watts = sample.voltageVolts * sample.busCurrentAmps
             telemetry.powerWatts = watts
+            telemetry.rideFieldStamps["powerWatts"] = now
             if watts > telemetry.peakPowerWatts { telemetry.peakPowerWatts = watts }
             if watts < telemetry.peakRegenWatts { telemetry.peakRegenWatts = watts }
 
             telemetry.rawRpm = sample.rawRpm
+            telemetry.rideFieldStamps["rawRpm"] = now
             let (rpm, kmh) = Self.computeSpeed(rawRpm: sample.rawRpm, config: config)
             telemetry.motorRpm = rpm
+            telemetry.rideFieldStamps["motorRpm"] = now
             telemetry.speedKmh = kmh
             telemetry.lastSpeedUpdatedAt = now
             telemetry.lastSpeedUpdatedUptime = uptime
 
             telemetry.controllerTempC = sample.mosfetTempC
+            telemetry.rideFieldStamps["controllerTempC"] = now
             telemetry.motorTempC = sample.motorTempC
+            telemetry.rideFieldStamps["motorTempC"] = now
             telemetry.phaseACurrentAmps = sample.phaseCurrentAmps
+            telemetry.rideFieldStamps["phaseACurrentAmps"] = now
             if let g = sample.gear {
                 telemetry.gear = g
+                telemetry.rideFieldStamps["gear"] = now
             }
             telemetry.brakeActive = sample.brakeActive
+            telemetry.rideFieldStamps["brakeActive"] = now
             telemetry.faultFlags = sample.faultBits & 0x07FF
+            telemetry.rideFieldStamps["faultFlags"] = now
             telemetry.lastUpdatedAt = now
 
             speedUpdated = true
@@ -1329,25 +1341,36 @@ public final class APTControllerDriver: ExternalControllerDriver {
             let gear = Int(f[30]) - 2
 
             telemetry.packVoltageVolts = volts
+            telemetry.rideFieldStamps["packVoltageVolts"] = now
             telemetry.lineCurrentAmps = amps
+            telemetry.rideFieldStamps["lineCurrentAmps"] = now
             let watts = volts * amps
             telemetry.powerWatts = watts
+            telemetry.rideFieldStamps["powerWatts"] = now
             if watts > telemetry.peakPowerWatts { telemetry.peakPowerWatts = watts }
             if watts < telemetry.peakRegenWatts { telemetry.peakRegenWatts = watts }
 
             telemetry.rawRpm = rawRpm
+            telemetry.rideFieldStamps["rawRpm"] = now
             let (rpm, kmh) = Self.computeSpeed(rawRpm: rawRpm, config: config)
             telemetry.motorRpm = rpm
+            telemetry.rideFieldStamps["motorRpm"] = now
             telemetry.speedKmh = kmh
             telemetry.lastSpeedUpdatedAt = now
             telemetry.lastSpeedUpdatedUptime = uptime
 
             telemetry.controllerTempC = mosTemp
+            telemetry.rideFieldStamps["controllerTempC"] = now
             telemetry.motorTempC = motorTemp
+            telemetry.rideFieldStamps["motorTempC"] = now
             telemetry.brakeActive = brakeActive
+            telemetry.rideFieldStamps["brakeActive"] = now
             telemetry.faultFlags = nowError
+            telemetry.rideFieldStamps["faultFlags"] = now
             telemetry.phaseACurrentAmps = Double(abs(iqAct))
+            telemetry.rideFieldStamps["phaseACurrentAmps"] = now
             telemetry.gear = gear
+            telemetry.rideFieldStamps["gear"] = now
             telemetry.lastUpdatedAt = now
 
             speedUpdated = true

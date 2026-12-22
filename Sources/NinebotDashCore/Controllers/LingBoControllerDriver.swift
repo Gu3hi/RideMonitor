@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -349,8 +350,10 @@ public final class LingBoControllerDriver: ExternalControllerDriver {
 
                 let rawRpm = Int(s16LE(payload, 0))
                 telemetry.rawRpm = rawRpm
+                telemetry.rideFieldStamps["rawRpm"] = now
                 let (rpm, kmh) = Self.computeSpeed(rawRpm: rawRpm, config: config)
                 telemetry.motorRpm = rpm
+                telemetry.rideFieldStamps["motorRpm"] = now
                 telemetry.speedKmh = kmh
                 telemetry.lastSpeedUpdatedAt = now
                 telemetry.lastSpeedUpdatedUptime = uptime
@@ -360,8 +363,10 @@ public final class LingBoControllerDriver: ExternalControllerDriver {
                 let phaseAmps = sqrt(Double(phaseSq)) * Double(motorIBase) / 1024.0
                 if phaseAmps.isFinite && phaseAmps >= 0 && phaseAmps <= 3200.0 {
                     telemetry.phaseACurrentAmps = phaseAmps
+                    telemetry.rideFieldStamps["phaseACurrentAmps"] = now
                 } else {
                     telemetry.phaseACurrentAmps = nil
+                    telemetry.rideFieldStamps["phaseACurrentAmps"] = now
                 }
 
                 // Never mix stale voltage/current/temps/gear from earlier frames into a fresh sample timestamp.
@@ -370,30 +375,39 @@ public final class LingBoControllerDriver: ExternalControllerDriver {
                 let validVolts: Double? = (voltsRaw >= 15.0 && voltsRaw <= 150.0) ? voltsRaw : nil
                 let validAmps: Double? = (ampsRaw >= -350.0 && ampsRaw <= 650.0) ? ampsRaw : nil
                 telemetry.packVoltageVolts = validVolts
+                telemetry.rideFieldStamps["packVoltageVolts"] = now
                 telemetry.lineCurrentAmps = validAmps
+                telemetry.rideFieldStamps["lineCurrentAmps"] = now
                 if let v = validVolts, let a = validAmps {
                     let watts = v * a
                     telemetry.powerWatts = watts
+                    telemetry.rideFieldStamps["powerWatts"] = now
                     if watts > telemetry.peakPowerWatts { telemetry.peakPowerWatts = watts }
                     if watts < telemetry.peakRegenWatts { telemetry.peakRegenWatts = watts }
                 } else {
                     telemetry.powerWatts = nil
+                    telemetry.rideFieldStamps["powerWatts"] = now
                 }
 
                 let mosTemp = isLongFrame ? Int(u16LE(payload, 10)) : Int(s16LE(payload, 10))
                 telemetry.controllerTempC = (mosTemp >= -40 && mosTemp <= 160) ? mosTemp : nil
+                telemetry.rideFieldStamps["controllerTempC"] = now
                 let motorTemp = isLongFrame ? Int(u16LE(payload, 12)) : Int(s16LE(payload, 12))
                 telemetry.motorTempC = (motorTemp >= -40 && motorTemp <= 220) ? motorTemp : nil
+                telemetry.rideFieldStamps["motorTempC"] = now
 
                 let fault32 = u32LE(payload, 14)
                 let low16 = UInt16(fault32 & 0xFFFF)
                 telemetry.faultFlags = (fault32 >> 16) != 0 ? (low16 | 0x8000) : low16
+                telemetry.rideFieldStamps["faultFlags"] = now
 
                 if payload.count >= 23 {
                     let g = Int(payload[22])
                     telemetry.gear = (g >= 0 && g <= 15) ? g : nil
+                    telemetry.rideFieldStamps["gear"] = now
                 } else {
                     telemetry.gear = nil
+                    telemetry.rideFieldStamps["gear"] = now
                 }
 
                 telemetry.lastUpdatedAt = now

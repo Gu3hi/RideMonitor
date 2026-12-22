@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -127,6 +128,9 @@ public final class TianPowerBMSDriver: BMSDriver {
                 }
                 telemetry.detectedKind = .tianpower
                 telemetry.detectedProtocolLabel = "天邦达 TianPower"
+        telemetry.ridePackStamp = now
+        telemetry.rideSOCStamp = now
+        telemetry.rideTempStamp = now
                 telemetry.lastUpdatedAt = now
                 telemetry.lastUpdatedUptime = uptime
                 telemetry.refreshDerivedMetrics()
@@ -152,6 +156,8 @@ public final class TianPowerBMSDriver: BMSDriver {
                 telemetry.faultSummary = problemCode == 0 ? nil : String(format: "天邦达告警 0x%llX", problemCode)
                 telemetry.detectedKind = .tianpower
                 telemetry.detectedProtocolLabel = "天邦达 TianPower"
+        telemetry.rideCapacityStamp = now
+        telemetry.rideFaultStamp = now
                 telemetry.lastUpdatedAt = now
                 telemetry.lastUpdatedUptime = uptime
 

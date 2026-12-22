@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -281,6 +282,13 @@ public final class DalyBMSDriver: BMSDriver {
         telemetry.faultSummary = problemCode == 0 ? nil : String(format: "达锂告警 0x%llX", problemCode)
         telemetry.detectedKind = .daly
         telemetry.detectedProtocolLabel = "达锂 / 百衡 (Modbus 0xD2)"
+        telemetry.ridePackStamp = now
+        telemetry.rideSOCStamp = now
+        telemetry.rideCapacityStamp = now
+        telemetry.rideCellStamp = now
+        telemetry.rideTempStamp = now
+        telemetry.rideFaultStamp = now
+        telemetry.rideSwitchStamp = now
         telemetry.lastUpdatedAt = now
         telemetry.lastUpdatedUptime = uptime
         telemetry.refreshDerivedMetrics()
@@ -335,6 +343,10 @@ public final class DalyBMSDriver: BMSDriver {
         telemetry.temperaturesC = temps
         telemetry.detectedKind = .daly
         telemetry.detectedProtocolLabel = "达锂 / 百衡 (Modbus 0x81)"
+        telemetry.ridePackStamp = now
+        telemetry.rideSOCStamp = now
+        telemetry.rideCellStamp = now
+        telemetry.rideTempStamp = now
         telemetry.lastUpdatedAt = now
         telemetry.lastUpdatedUptime = uptime
         telemetry.refreshDerivedMetrics()
@@ -362,6 +374,8 @@ public final class DalyBMSDriver: BMSDriver {
         telemetry.currentAmps = current
         telemetry.detectedKind = .daly
         telemetry.detectedProtocolLabel = "达锂 Daly (经典 0xA5)"
+        telemetry.ridePackStamp = now
+        telemetry.rideSOCStamp = now
         telemetry.lastUpdatedAt = now
         telemetry.lastUpdatedUptime = uptime
         telemetry.refreshDerivedMetrics()

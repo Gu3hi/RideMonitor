@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -626,6 +627,13 @@ public final class LuxingBMSDriver: BMSDriver {
             } else {
                 telemetry.deltaCellMillivolts = nil
             }
+        }
+        if hasLiveElectricalReading {
+            telemetry.ridePackStamp = now
+            telemetry.rideSOCStamp = now
+            telemetry.rideCapacityStamp = now
+            telemetry.rideCellStamp = now
+            telemetry.rideTempStamp = now
         }
         return hasLiveElectricalReading ? .liveAccepted : .emptyAccepted
     }

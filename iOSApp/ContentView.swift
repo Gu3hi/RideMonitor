@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -37,6 +38,34 @@ enum DS {
     static let cardRadius: CGFloat = 20
     static let innerRadius: CGFloat = 14
     static let smallRadius: CGFloat = 10
+}
+
+/// Shared floating controls: genuine system Liquid Glass when available,
+/// with a material fallback for older iOS versions.
+extension View {
+    @ViewBuilder
+    func homeFloatingGlass<S: Shape>(in shape: S, tint: Color? = nil, interactive: Bool = true) -> some View {
+        if #available(iOS 26.0, *) {
+            let glass = tint.map { Glass.regular.tint($0) } ?? .regular
+            self.glassEffect(glass.interactive(interactive), in: shape)
+        } else {
+            self
+                .background(.regularMaterial, in: shape)
+                .overlay { shape.fill(tint ?? .clear).allowsHitTesting(false) }
+                .overlay { shape.stroke(DS.border.opacity(0.65), lineWidth: 0.75).allowsHitTesting(false) }
+        }
+    }
+}
+
+struct HomeFloatingGlassGroup<Content: View>: View {
+    @ViewBuilder let content: Content
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 0) { content }
+        } else {
+            content
+        }
+    }
 }
 
 private extension Color {
@@ -132,10 +161,10 @@ struct ContentView: View {
     @State private var showNavigationSheet = false
     @State private var showPhoneFullScreenDashboard = false
     @State private var showLogs = false
+    @State private var showDeviceMonitoring = false
     @State private var confirmResetTrip = false
     @State private var copiedLogHint = false
     @State private var exportedShareItem: ShareableURL?
-    @State private var homeViewportHeight: CGFloat = 0
 
     private func switchPrimaryTab(_ tab: HomePrimaryTab) {
         let changed = primaryTab != tab
@@ -152,25 +181,24 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            VStack(spacing: 0) {
-                topPrimaryTabBar
+            ZStack {
+                dashboardPage
+                    .opacity(primaryTab == .dashboard ? 1 : 0)
+                    .allowsHitTesting(primaryTab == .dashboard)
+                    .accessibilityHidden(primaryTab != .dashboard)
 
-                ZStack {
-                    dashboardPage
-                        .opacity(primaryTab == .dashboard ? 1 : 0)
-                        .allowsHitTesting(primaryTab == .dashboard)
-                        .accessibilityHidden(primaryTab != .dashboard)
-
-                    if hasVisitedThemesTab || primaryTab == .themes {
-                        ThemeGalleryView(
-                            controller: controller,
-                            isActiveTab: primaryTab == .themes
-                        )
-                        .opacity(primaryTab == .themes ? 1 : 0)
-                        .allowsHitTesting(primaryTab == .themes)
-                        .accessibilityHidden(primaryTab != .themes)
-                    }
+                if hasVisitedThemesTab || primaryTab == .themes {
+                    ThemeGalleryView(
+                        controller: controller,
+                        isActiveTab: primaryTab == .themes
+                    )
+                    .opacity(primaryTab == .themes ? 1 : 0)
+                    .allowsHitTesting(primaryTab == .themes)
+                    .accessibilityHidden(primaryTab != .themes)
                 }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                topPrimaryTabBar
             }
             .background(DS.bg.ignoresSafeArea())
             .confirmationDialog("清零本次里程？", isPresented: $confirmResetTrip, titleVisibility: .visible) {
@@ -192,6 +220,9 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showControllerSettings) {
                 ExternalControllerSettingsView(controller: controller)
+            }
+            .sheet(isPresented: $showDeviceMonitoring) {
+                DeviceMonitoringView(dashboard: controller, monitor: controller.deviceMonitoring, weather: controller.monitorWeather)
             }
             .sheet(isPresented: $showBatterySettings) {
                 BatterySettingsView(controller: controller)
@@ -220,7 +251,6 @@ struct ContentView: View {
                 .ignoresSafeArea()
             }
             .tint(DS.accent)
-
             if controller.showWelcomeNotice {
                 WelcomeNoticeOverlay {
                     controller.dismissWelcomeNotice()
@@ -289,212 +319,189 @@ struct ContentView: View {
     }
 
     private var topPrimaryTabBar: some View {
-        HStack(alignment: .center, spacing: 10) {
-            HStack(spacing: 4) {
-                ForEach(HomePrimaryTab.allCases) { tab in
-                    let isSelected = primaryTab == tab
-                    Button {
-                        switchPrimaryTab(tab)
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: tab.iconName(isSelected: isSelected))
-                                .font(.system(size: 15, weight: .semibold))
-                            Text(tab.title)
-                                .font(.system(size: 16.5, weight: isSelected ? .bold : .semibold))
-                        }
-                        .foregroundStyle(isSelected ? DS.accentText : DS.textSecondary)
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                        .background {
-                            if isSelected {
-                                RoundedRectangle(cornerRadius: 10.5, style: .continuous)
-                                    .fill(DS.surface)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10.5, style: .continuous)
-                                            .fill(DS.accent.opacity(0.10))
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10.5, style: .continuous)
-                                            .stroke(DS.accent.opacity(0.48), lineWidth: 1.2)
-                                    )
-                                    .shadow(color: Color.black.opacity(0.08), radius: 4, y: 1.5)
-                                    .matchedGeometryEffect(id: "primaryTabPill", in: primaryTabNamespace)
+        HomeFloatingGlassGroup {
+            HStack(alignment: .center, spacing: 8) {
+                Color.clear.frame(width: 44, height: 1).allowsHitTesting(false).accessibilityHidden(true)
+                Spacer(minLength: 0)
+                HStack(spacing: 2) {
+                    ForEach(HomePrimaryTab.allCases) { tab in
+                        let isSelected = primaryTab == tab
+                        Button {
+                            switchPrimaryTab(tab)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: tab.iconName(isSelected: isSelected))
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text(tab.title)
+                                    .font(.subheadline.weight(isSelected ? .bold : .semibold))
                             }
+                            .foregroundStyle(isSelected ? DS.accentText : DS.textPrimary)
+                            .padding(.horizontal, 10)
+                            .frame(minWidth: 70, minHeight: 28)
+                            .background {
+                                if isSelected {
+                                    Capsule()
+                                        .fill(DS.accent.opacity(0.12))
+                                        .matchedGeometryEffect(id: "primaryTabPill", in: primaryTabNamespace)
+                                }
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        .accessibilityIdentifier("home-tab-" + tab.rawValue)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
+                // Inset the glass shape without drawing a second glass overlay
+                // above the labels; the 44pt interaction region stays intact.
+                .padding(.horizontal, 8)
+                .homeFloatingGlass(in: Capsule().inset(by: 6), interactive: false)
+                .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                Button { showSettings = true } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(DS.textPrimary)
+                        .frame(width: 32, height: 32)
+                        .homeFloatingGlass(in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("设置")
+                .accessibilityIdentifier("home-floating-settings")
             }
-            .padding(4)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(DS.surfaceHigh)
-            .clipShape(RoundedRectangle(cornerRadius: DS.innerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DS.innerRadius, style: .continuous)
-                    .stroke(DS.border, lineWidth: 1)
-            )
-
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(DS.textPrimary)
-                    .frame(width: 44, height: 44)
-                    .background(DS.surfaceHigh)
-                    .clipShape(RoundedRectangle(cornerRadius: DS.innerRadius, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DS.innerRadius, style: .continuous)
-                            .stroke(DS.border, lineWidth: 1)
-                    )
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("设置")
         }
         .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
-        .background(DS.bg)
+        .padding(.top, 0)
+        .padding(.bottom, 1)
+
     }
 
     private var dashboardPage: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if controller.isUpdateAvailable && !controller.updateBannerDismissed,
-                   let release = controller.latestReleaseInfo {
-                    updateNotificationBanner(release: release)
-                }
-                if !controller.availableHotThemeUpdates.isEmpty && !controller.hotThemeUpdateBannerDismissed {
-                    hotThemeUpdateBanner
-                }
-                heroCard
-                streamAlerts
-
-                let favDescriptors = controller.allThemeDescriptors.filter { controller.isFavorite(id: $0.id) }
-                if !favDescriptors.isEmpty {
-                    FavoriteThemeStrip(
-                        selectedId: controller.activeThemeDescriptor.id,
-                        favorites: favDescriptors,
-                        onSelect: { controller.selectThemeSelection($0.selection) },
-                        onOpenGallery: { switchPrimaryTab(.themes) }
-                    )
-                }
-
-                liveTelemetrySection
-
-                SectionHeader(title: "车辆与导航")
-                GroupCard {
-                    navigationRow
-                    if controller.dashboardModel.brand != .zeeho {
-                        RowDivider()
-                        bleRow
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    HomeBatteryTelemetry(dashboard: controller) { showBatterySettings = true }
+                    streamAlerts
+                    if controller.isUpdateAvailable && !controller.updateBannerDismissed,
+                       let release = controller.latestReleaseInfo {
+                        updateNotificationBanner(release: release)
                     }
-                    if controller.externalControllerConfig.enabled {
-                        RowDivider()
-                        externalControllerRow
+                    if !controller.availableHotThemeUpdates.isEmpty && !controller.hotThemeUpdateBannerDismissed {
+                        hotThemeUpdateBanner
                     }
-                    RowDivider()
-                    batteryRow
-                }
+                    streamConnectionDetails
 
-                SectionHeader(title: "工具")
-                GroupCard {
-                    SwitchRow(
-                        title: "模拟骑行（驱动投屏）",
-                        subtitle: controller.isDemoMode
-                            ? "正在用模拟数据驱动实车投屏，上车前请关闭"
-                            : "无车桌面测试投屏时开启；挑表盘可在顶部「主题」页试看",
-                        icon: "gauge.with.dots.needle.67percent",
-                        tint: DS.purple,
-                        accent: DS.purple,
-                        isOn: $controller.isDemoMode
-                    )
-                    if controller.isDemoMode {
-                        RowDivider()
-                        SwitchRow(
-                            title: "模拟胎压胎温",
-                            subtitle: "预览仪表优先显示的 F / R 前后轮胎压与胎温组件",
-                            icon: "tirepressure",
-                            tint: DS.accent,
-                            accent: DS.accent,
-                            isOn: $controller.demoTirePressureEnabled
+                    let favDescriptors = controller.allThemeDescriptors.filter { controller.isFavorite(id: $0.id) }
+                    if !favDescriptors.isEmpty {
+                        FavoriteThemeStrip(
+                            selectedId: controller.activeThemeDescriptor.id,
+                            favorites: favDescriptors,
+                            onSelect: { controller.selectThemeSelection($0.selection) },
+                            onOpenGallery: { switchPrimaryTab(.themes) }
                         )
+                    }
+
+                    liveTelemetrySection
+
+                    SectionHeader(title: "车辆与导航")
+                    GroupCard {
+                        navigationRow
+                        if controller.dashboardModel.brand != .zeeho {
+                            RowDivider()
+                            bleRow
+                        }
+                        if controller.externalControllerConfig.enabled {
+                            RowDivider()
+                            externalControllerRow
+                        }
                         RowDivider()
+                        batteryRow
+                        RowDivider()
+                        DeviceMonitorEntry(dashboard: controller, monitor: controller.deviceMonitoring) {
+                            showDeviceMonitoring = true
+                        }
+                    }
+
+                    SectionHeader(title: "工具")
+                    GroupCard {
                         SwitchRow(
-                            title: "氮气加速穿梭特效",
-                            subtitle: "加速波段自动演示全屏紫色流光穿梭与双侧爆闪灯带",
-                            icon: "bolt.horizontal.fill",
+                            title: "模拟骑行（驱动投屏）",
+                            subtitle: controller.isDemoMode
+                                ? "正在用模拟数据驱动实车投屏，上车前请关闭"
+                                : "无车桌面测试投屏时开启；挑表盘可在顶部「主题」页试看",
+                            icon: "gauge.with.dots.needle.67percent",
                             tint: DS.purple,
                             accent: DS.purple,
-                            isOn: $controller.nitroEnabled
+                            isOn: $controller.isDemoMode
                         )
+                        if controller.isDemoMode {
+                            RowDivider()
+                            SwitchRow(
+                                title: "模拟胎压胎温",
+                                subtitle: "预览仪表优先显示的 F / R 前后轮胎压与胎温组件",
+                                icon: "tirepressure",
+                                tint: DS.accent,
+                                accent: DS.accent,
+                                isOn: $controller.demoTirePressureEnabled
+                            )
+                            RowDivider()
+                            SwitchRow(
+                                title: "氮气加速穿梭特效",
+                                subtitle: "加速波段自动演示全屏紫色流光穿梭与双侧爆闪灯带",
+                                icon: "bolt.horizontal.fill",
+                                tint: DS.purple,
+                                accent: DS.purple,
+                                isOn: $controller.nitroEnabled
+                            )
+                        }
+                        RowDivider()
+                        ListRow(
+                            title: "清零 App 行程统计",
+                            subtitle: "重置本机行程里程、极速与功率峰值",
+                            icon: "arrow.counterclockwise",
+                            tint: DS.amber,
+                            action: { confirmResetTrip = true }
+                        )
+                        RowDivider()
+                        logsRows
                     }
-                    RowDivider()
-                    ListRow(
-                        title: "清零 App 行程统计",
-                        subtitle: "重置本机行程里程、极速与功率峰值",
-                        icon: "arrow.counterclockwise",
-                        tint: DS.amber,
-                        action: { confirmResetTrip = true }
-                    )
-                    RowDivider()
-                    logsRows
-                }
 
-                Text("NinebotDash v\(controller.currentAppShortVersion)　开源免费，谨防倒卖")
-                    .font(.caption)
-                    .foregroundStyle(DS.textTertiary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 8)
-                    .padding(.bottom, 4)
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 12)
-        }
-        .scrollIndicators(.hidden)
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .onOpenURL { url in
-            let ext = url.pathExtension.lowercased()
-            if url.isFileURL && (ext == "zip" || ext == "ndtheme") {
-                do {
-                    let installed = try controller.importHotThemeFromLocalFileURL(url, activate: true)
-                    controller.pendingImportedThemeNotice = "已成功导入并切换热加载主题「\(installed.manifest.name)」v\(installed.manifest.version)"
-                } catch {
-                    controller.pendingImportedThemeNotice = "导入主题包失败：\(error.localizedDescription)"
+                    Text("骑行监测 v\(controller.currentAppShortVersion) · NinebotDash 非官方衍生版")
+                        .font(.caption)
+                        .foregroundStyle(DS.textTertiary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 8)
+                        .padding(.bottom, 4)
                 }
-                return
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 12)
             }
-            controller.handleIncomingExternalURL(url)
-        }
-        .alert(
-            "热加载主题导入",
-            isPresented: Binding(
-                get: { controller.pendingImportedThemeNotice != nil },
-                set: { if !$0 { controller.pendingImportedThemeNotice = nil } }
-            )
-        ) {
-            Button("知道了", role: .cancel) { controller.pendingImportedThemeNotice = nil }
-        } message: {
-            Text(controller.pendingImportedThemeNotice ?? "")
-        }
-        .onAppear { homeViewportHeight = geo.size.height }
-                    .onChange(of: geo.size.height) { homeViewportHeight = $0 }
+            .scrollIndicators(.hidden)
+            .accessibilityIdentifier("home-dashboard-scroll")
+            .modifier(HomeInstrumentCollapse { progress, expand in
+                heroCard(availableWidth: max(1, viewport.size.width - 40),
+                         previewWidth: min(max(1, viewport.size.width - 40),
+                                           max(64, viewport.size.height * 0.28) * previewAspectRatio),
+                         progress: progress,
+                         expand: expand)
+            })
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                RideHomeQuickActions(recorder: controller.rideRecorder, dashboard: controller)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 5)
+                    .padding(.bottom, 0)
             }
-        )
+        }
         .background(DS.bg.ignoresSafeArea())
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            streamActionBar
-        }
     }
 
     private func presentAfterSettings(_ action: @escaping () -> Void) {
         showSettings = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: action)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: action)
     }
 
     // MARK: Update banner
@@ -620,15 +627,41 @@ struct ContentView: View {
         CGFloat(controller.dashboardModel.width) / CGFloat(max(1, controller.dashboardModel.height))
     }
 
-    private var heroCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    /// One persistent canvas and one glass surface: all geometry follows the
+    /// same progress; no conditional layout swap or second live renderer.
+    private func heroCard(availableWidth: CGFloat, previewWidth: CGFloat,
+                          progress: CGFloat, expand: @escaping () -> Void) -> some View {
+        let p = min(1, max(0, progress))
+        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * p }
+        func ramp(_ start: CGFloat, _ end: CGFloat) -> CGFloat {
+            let t = min(1, max(0, (p - start) / (end - start)))
+            return t * t * (3 - 2 * t)
+        }
+        let compactWidth = min(previewWidth * 0.54, availableWidth * 0.52)
+        let width = mix(previewWidth, compactWidth)
+        let expandedPreviewHeight = previewWidth / previewAspectRatio
+        let compactPreviewHeight = compactWidth / previewAspectRatio
+        let compactHeight = max(120, compactPreviewHeight)
+        let expandedHeight = expandedPreviewHeight + 46
+        let height = mix(expandedHeight, compactHeight)
+        let previewX = mix(availableWidth / 2, compactWidth / 2)
+        let previewY = mix(expandedPreviewHeight / 2, compactHeight / 2)
+        let rightWidth = max(1, availableWidth - compactWidth - 10)
+        let rightX = compactWidth + 10 + rightWidth / 2
+        let statusFade = 1 - ramp(0.10, 0.38) + ramp(0.67, 0.93)
+        let badgeFade = 1 - ramp(0.05, 0.36)
+        let expandFade = ramp(0.66, 0.95)
+        let themeFade = 1 - ramp(0.08, 0.35)
+        let buttonWidth = min(108, rightWidth)
+        let controlsY = compactHeight / 2
+        let detach = ramp(0.60, 1)
+        let attachedButtonX = previewX + width / 2 - buttonWidth / 2 - 6
+        let attachedButtonY = previewY + width / previewAspectRatio / 2 - 26
+        return ZStack(alignment: .topLeading) {
             ZStack {
                 LiveDashboardPreviewCanvas(store: controller.previewStore, aspectRatio: previewAspectRatio)
-                    .aspectRatio(previewAspectRatio, contentMode: .fit)
                     .contentShape(Rectangle())
-                    .onTapGesture {
-                        showPhoneFullScreenDashboard = true
-                    }
+                    .onTapGesture { showPhoneFullScreenDashboard = true }
                 VStack {
                     HStack(spacing: 6) {
                         if controller.isStreamingToNinebot {
@@ -638,90 +671,115 @@ struct ContentView: View {
                         Spacer()
                         OverlayBadge(text: sourceBadgeTitle, dotColor: sourceBadgeColor)
                     }
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        Button {
-                            showPhoneFullScreenDashboard = true
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .font(.system(size: 10, weight: .bold))
-                                Text("全屏仪表")
-                                    .font(.system(size: 11, weight: .semibold))
-                            }
-                            .foregroundStyle(.white.opacity(0.95))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(.black.opacity(0.62), in: Capsule())
-                            .overlay(
-                                Capsule().stroke(.white.opacity(0.20), lineWidth: 0.8)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("进入手机全屏仪表")
-                    }
+                    Spacer(minLength: 0)
                 }
                 .padding(8)
+                .opacity(badgeFade)
+                .allowsHitTesting(false)
+                .accessibilityHidden(p > 0.35)
             }
-            .environment(\.colorScheme, .dark) // The preview badges sit on a dark scrim over the instrument image.
-            // Cap the preview height on wide / short windows so the theme strip below stays
-            // visible on the same screen (Issue #20).
-            .frame(maxWidth: homeViewportHeight > 0 ? max(200, homeViewportHeight * 0.36 * previewAspectRatio) : .infinity)
-            .frame(maxWidth: .infinity)
+            .environment(\.colorScheme, .dark)
+            .frame(width: width, height: width / previewAspectRatio)
+            .position(x: previewX, y: previewY)
 
-            HStack(spacing: 10) {
-                StatusDot(color: streamStatusColor, size: 9)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(streamStatusTitle)
-                        .font(.headline)
-                        .foregroundStyle(DS.textPrimary)
+            HStack(spacing: 6) {
+                StatusDot(color: streamStatusColor, size: 7)
+                Text(streamStatusTitle)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DS.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            .frame(width: rightWidth, height: 32)
+            .position(x: mix(rightWidth / 2 + 7, rightX),
+                      y: mix(expandedPreviewHeight + 23, controlsY - 44))
+            .opacity(statusFade)
+            .accessibilityLabel(streamStatusTitle + "，" + streamStatusDetail)
+            .accessibilityHidden(statusFade < 0.5)
+
+            Button { switchPrimaryTab(.themes) } label: {
+                HStack(spacing: 4) {
+                    Text(controller.activeThemeDescriptor.displayName)
+                        .font(.caption.weight(.semibold))
                         .lineLimit(1)
-                    Text(streamStatusDetail)
-                        .font(.footnote)
-                        .foregroundStyle(DS.textSecondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
                 }
-                Spacer(minLength: 4)
-                Button {
-                    switchPrimaryTab(.themes)
-                } label: {
+                .foregroundStyle(DS.accentText)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .frame(width: max(1, availableWidth - rightWidth - 20))
+            .position(x: availableWidth - max(1, availableWidth - rightWidth - 20) / 2 - 7,
+                      y: mix(expandedPreviewHeight + 23, controlsY))
+            .opacity(themeFade)
+            .allowsHitTesting(p < 0.15)
+            .accessibilityLabel("当前主题：\(controller.activeThemeDescriptor.displayName)，点击前往主题页")
+            .accessibilityHidden(p >= 0.15)
+
+            if p > 0.65 {
+                Button(action: expand) {
                     HStack(spacing: 4) {
-                        Text(controller.activeThemeDescriptor.displayName)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(DS.accentText)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(DS.textTertiary)
+                        Image(systemName: "chevron.down")
+                        Text("展开仪表")
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(DS.surfaceHigh)
-                    .clipShape(Capsule())
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DS.accentText)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("当前主题：\(controller.activeThemeDescriptor.displayName)，点击前往主题页")
+                .frame(width: rightWidth)
+                .position(x: rightX, y: controlsY - 10)
+                .opacity(expandFade)
+                .allowsHitTesting(p >= 0.9)
+                .accessibilityIdentifier("home-expand-instrument")
+                .accessibilityHidden(p < 0.9)
+                .transition(.opacity)
             }
-            .padding(.horizontal, 6)
-            .padding(.top, 12)
-            .padding(.bottom, 4)
 
-            if controller.isStreamingToNinebot {
-                streamStatsPills
-                    .padding(.horizontal, 6)
-                    .padding(.top, 6)
-                    .padding(.bottom, 4)
-            }
+            fullScreenInstrumentButton(compact: false)
+                .frame(width: buttonWidth, height: 44)
+                .position(x: attachedButtonX + (availableWidth - buttonWidth / 2 - 4 - attachedButtonX) * detach,
+                          y: attachedButtonY + (controlsY + 34 - attachedButtonY) * detach)
         }
-        .padding(10)
-        .background(DS.surface)
-        .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DS.cardRadius, style: .continuous)
-                .stroke(DS.border, lineWidth: 1)
-        )
+        .frame(width: availableWidth, height: height)
+        .padding(6)
+        .homeFloatingGlass(in: RoundedRectangle(cornerRadius: DS.cardRadius, style: .continuous), interactive: false)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home-pinned-instrument")
+        .accessibilityValue(p >= 0.99 ? "半收起" : p <= 0.01 ? "完整" : "过渡中")
+    }
+
+    private func fullScreenInstrumentButton(compact: Bool) -> some View {
+        Button { showPhoneFullScreenDashboard = true } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.caption2.weight(.bold))
+                Text("全屏仪表")
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(compact ? DS.accentText : .white.opacity(0.95))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(compact ? DS.accent.opacity(0.09) : .black.opacity(0.62), in: Capsule())
+            .frame(minWidth: 44, minHeight: 44, alignment: .bottomTrailing)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("进入手机全屏仪表")
+    }
+
+    private var streamConnectionDetails: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(streamStatusDetail)
+                .font(.caption)
+                .foregroundStyle(DS.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if controller.isStreamingToNinebot { streamStatsPills }
+        }
+        .padding(.horizontal, 4)
     }
 
     private var streamStatsPills: some View {
@@ -970,6 +1028,7 @@ struct ContentView: View {
         let subtitle: String = {
             if controller.controllerState.isConnected { return controller.controllerState.statusText }
             if !cfg.isDeviceConfigured { return "尚未选择控制器，点此扫描" }
+            if controller.controllerAwaitingIgnition { return "等待车辆上电后自动连接" }
             if let summary = cfg.lastAutoSyncedSummary, !summary.isEmpty { return "已同步：\(summary)" }
             return controller.controllerState.statusText
         }()
@@ -996,9 +1055,10 @@ struct ContentView: View {
     private var batteryRow: some View {
         let b = controller.resolvedBattery
         let info: (String, Color) = {
-            if controller.bmsConfig.enabled {
+            if controller.bmsConfig.enabled || controller.meterConfig.enabled {
                 if b.sourceKind == .smartBMS { return ("蓝牙 BMS/计量：\(b.summaryText)", DS.green) }
-                return ("蓝牙 BMS/计量：\(controller.bmsState.statusText)", controller.bmsState.isConnected ? DS.green : DS.amber)
+                let state = controller.bmsConfig.enabled ? controller.bmsState : controller.meterState
+                return ("蓝牙 BMS/计量：\(state.statusText)", state.isConnected ? DS.green : DS.amber)
             }
             if controller.batterySettings.xiaohaEnabled {
                 if b.sourceKind == .xiaohaBLE { return ("小哈锂电：\(b.summaryText)", DS.green) }
@@ -1151,44 +1211,6 @@ struct ContentView: View {
         }
     }
 
-    // MARK: Bottom primary action (thumb zone)
-
-    private var streamActionBar: some View {
-        let streaming = controller.isStreamingToNinebot
-        return Button {
-            controller.toggleNinebotStreaming()
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: streaming ? "stop.fill" : "play.fill")
-                    .font(.body.weight(.bold))
-                Text(streaming ? "停止投屏" : "开始投屏到\(controller.dashboardModel.shortActionTitle)")
-                    .font(.headline)
-            }
-            .frame(maxWidth: .infinity, minHeight: 56)
-            .background(streaming ? DS.red : DS.accent)
-            .foregroundStyle(DS.onAccent)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .shadow(color: (streaming ? DS.red : DS.accent).opacity(0.25), radius: 16, y: 6)
-        }
-        .buttonStyle(PressableButtonStyle())
-        .animation(.easeInOut(duration: 0.2), value: streaming)
-        .padding(.horizontal, 16)
-        .padding(.top, 14)
-        .padding(.bottom, 8)
-        .background(
-            LinearGradient(
-                stops: [
-                    .init(color: DS.bg.opacity(0), location: 0),
-                    .init(color: DS.bg, location: 0.3),
-                    .init(color: DS.bg, location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .bottom)
-        )
-    }
-
     // MARK: Source badge
 
     private var sourceBadgeTitle: String {
@@ -1216,7 +1238,7 @@ struct ContentView: View {
 
 // MARK: - Reusable components
 
-private struct SectionHeader<Trailing: View>: View {
+struct SectionHeader<Trailing: View>: View {
     let title: String
     let trailing: Trailing
 
@@ -1246,7 +1268,7 @@ extension SectionHeader where Trailing == EmptyView {
     }
 }
 
-private struct GroupCard<Content: View>: View {
+struct GroupCard<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -1263,7 +1285,7 @@ private struct GroupCard<Content: View>: View {
     }
 }
 
-private struct RowDivider: View {
+struct RowDivider: View {
     var inset: CGFloat = 64
 
     var body: some View {
@@ -1401,8 +1423,56 @@ private struct PressableButtonStyle: ButtonStyle {
     }
 }
 
+// Modified 2026-12-22: keep the monitor entry in the device group and reuse the panel's row.
+private struct DeviceMonitorEntry: View {
+    @ObservedObject var dashboard: DashboardController
+    @ObservedObject var monitor: DeviceMonitoring
+    let action: () -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 2)) { context in
+            let now = context.date
+            let useMeter = !dashboard.bmsConfig.enabled && dashboard.meterConfig.enabled
+            let bms = useMeter ? dashboard.meterTelemetry : dashboard.bmsTelemetry
+            let motor = dashboard.controllerTelemetry
+            let batteryFresh = (useMeter ? dashboard.meterState : dashboard.bmsState).isConnected && Self.fresh(bms.lastUpdatedAt, at: now)
+            let controllerFresh = dashboard.controllerState.isConnected && Self.fresh(motor.lastUpdatedAt, at: now)
+            let faults =
+                (batteryFresh ? monitor.battery(bms).issues.count : 0) +
+                (controllerFresh ? monitor.controller(motor, ambient: dashboard.monitorAmbient(at: now)).issues.count : 0)
+            let state = DeviceMonitorEntryState.resolve(
+                demo: dashboard.isDemoMode,
+                hasBattery: batteryFresh,
+                hasController: controllerFresh,
+                pending: dashboard.bmsState.isActive || dashboard.meterState.isActive || dashboard.controllerState.isActive,
+                alerts: faults
+            )
+            ListRow(
+                title: "设备监测",
+                subtitle: state.subtitle,
+                subtitleColor: state.isAlert ? DS.amber : DS.textSecondary,
+                icon: "waveform.path.ecg",
+                tint: state.isAlert ? DS.amber : DS.blue,
+                action: action
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("设备监测")
+            .accessibilityValue(state.subtitle)
+            .accessibilityHint("查看电池、控制器和告警设置")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
+            .accessibilityIdentifier("device-monitor-entry")
+        }
+    }
+
+    private static func fresh(_ stamp: Date?, at now: Date) -> Bool {
+        guard let stamp else { return false }
+        return (-1..<8).contains(now.timeIntervalSince(stamp))
+    }
+}
+
 /// Standard list row: icon tile, title (+ badge), status subtitle and trailing accessory.
-private struct ListRow<Trailing: View>: View {
+struct ListRow<Trailing: View>: View {
     let title: String
     var subtitle: String? = nil
     var subtitleColor: Color = DS.textSecondary
@@ -1506,7 +1576,7 @@ extension ListRow where Trailing == EmptyView {
     }
 }
 
-private struct SwitchRow: View {
+struct SwitchRow: View {
     let title: String
     var subtitle: String? = nil
     let icon: String
@@ -1529,13 +1599,157 @@ private struct SwitchRow: View {
                 }
             }
             Spacer(minLength: 4)
-            Toggle("", isOn: $isOn)
+            Toggle(title, isOn: $isOn)
                 .labelsHidden()
                 .tint(accent)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .frame(minHeight: 60)
+    }
+}
+
+/// Direct protection-board readings below the fixed instrument. The meter remains
+/// independently collected and recorded but has no dedicated home panel.
+private struct HomeBatteryTelemetry: View {
+    @ObservedObject var dashboard: DashboardController
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var showCells = false
+    let configure: () -> Void
+
+    private struct Item: Identifiable {
+        let label: String
+        let value: String
+        let unit: String
+        var id: String { label }
+    }
+
+    private func item(_ name: String, _ value: Double?, _ unit: String, _ decimals: Int = 1) -> Item? {
+        guard let value, value.isFinite else { return nil }
+        return Item(label: name, value: String(format: "%.*f", decimals, value), unit: unit)
+    }
+
+    var body: some View {
+        if !dashboard.isDemoMode && dashboard.bmsConfig.enabled {
+            TimelineView(.periodic(from: .now, by: 2)) { context in
+                GroupCard {
+                    protectionBoard(at: context.date)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("home-battery-compact")
+            }
+        }
+    }
+
+    private func protectionBoard(at now: Date) -> some View {
+        let b = dashboard.bmsTelemetry
+        let live = fresh(dashboard.bmsState, b, now)
+        let readings = [
+            item("MOS 温度", b.mosfetTempC.flatMap { $0 == -40 ? nil : $0 }, "℃", 0),
+            item("单体压差", b.deltaCellMillivolts.map { Double($0) / 1000 }, "V", 3),
+            item("总压", b.packVoltageVolts, "V", 2),
+            item("电量", b.socPercent.map(Double.init), "%", 0),
+            item("最低单体", b.minCellVolts, "V", 3),
+            item("最高单体", b.maxCellVolts, "V", 3),
+            item("电流", b.currentAmps, "A", 2),
+            item("剩余容量", b.remainingCapacityAh, "Ah", 2)
+        ].compactMap { $0 }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 5) {
+                linkHeader("保护板", state: dashboard.bmsState, live: live, primary: true)
+                Spacer(minLength: 4)
+                if live && !b.cellVoltagesVolts.isEmpty {
+                    Button {
+                        showCells.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("\(b.cellVoltagesVolts.count) 串").font(.caption.weight(.medium))
+                            Image(systemName: showCells ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(DS.accentText)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("逐节电压 · \(b.cellVoltagesVolts.count) 串")
+                    .accessibilityIdentifier("home-protection-cells")
+                    .accessibilityValue(showCells ? "已展开" : "已收起")
+                }
+                configureButton
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
+            if live {
+                metricGrid(readings, preferredColumns: 4, prominent: true)
+                if showCells && !b.cellVoltagesVolts.isEmpty {
+                    RowDivider(inset: 12).padding(.top, 4)
+                    metricGrid(b.cellVoltagesVolts.enumerated().compactMap { index, v in
+                        item("单体 \(index + 1)", v, "V", 3)
+                    }, preferredColumns: 4, prominent: false)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home-live-protection-board")
+    }
+
+    private var configureButton: some View {
+        Button(action: configure) {
+            Image(systemName: "slider.horizontal.3")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(DS.accentText)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("配置电池设备")
+    }
+
+    private func fresh(_ state: BMSConnectionState, _ data: BMSTelemetry, _ now: Date) -> Bool {
+        state.isConnected && (data.lastUpdatedAt.map { (-1..<8).contains(now.timeIntervalSince($0)) } ?? false)
+    }
+
+    private func linkHeader(_ title: String, state: BMSConnectionState, live: Bool, primary: Bool) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(live ? DS.green : DS.textTertiary).frame(width: 6, height: 6)
+            Text(title)
+                .font(primary ? .subheadline.weight(.semibold) : .caption.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+            Text(live ? "实时" : state.isConnected ? "等待读数" : state.statusText)
+                .font(.caption2)
+                .foregroundStyle(live ? DS.green : DS.textSecondary)
+                .lineLimit(1)
+        }
+    }
+
+    private func metricGrid(_ readings: [Item], preferredColumns: Int, prominent: Bool) -> some View {
+        let count = typeSize.isAccessibilitySize ? 1 : typeSize > .large ? min(2, preferredColumns) : preferredColumns
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .leading), count: count),
+                         alignment: .leading, spacing: 5) {
+            ForEach(readings) { reading in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(reading.label)
+                        .font(.caption2)
+                        .foregroundStyle(DS.textSecondary)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                        Text(reading.value)
+                            .font((prominent ? Font.body : Font.subheadline).weight(.semibold).monospacedDigit())
+                            .foregroundStyle(DS.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Text(reading.unit)
+                            .font(.caption2)
+                            .foregroundStyle(DS.textSecondary)
+                            .lineLimit(1)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
     }
 }
 
@@ -1696,6 +1910,110 @@ private struct FavoriteThemeStrip: View {
     }
 }
 
+/// The finger displacement is independent of the changing scroll inset,
+/// avoiding the positive feedback that an offset observer can introduce.
+private struct HomeInstrumentCollapse<Header: View>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var dragActive = false
+    @State private var progress: CGFloat = 0
+    @State private var gestureProgress: CGFloat = 0
+    @State private var lastTranslation: CGFloat?
+    @State private var settlingUntil = Date.distantPast
+    private let travel: CGFloat = 132
+    @ViewBuilder let header: (CGFloat, @escaping () -> Void) -> Header
+
+    func body(content: Content) -> some View {
+        content
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                    .updating($dragActive) { _, active, _ in active = true }
+                    .onChanged { value in
+                        let y = value.translation.height
+                        if lastTranslation == nil {
+                            guard abs(y) > abs(value.translation.width) * 1.35 else { return }
+                            lastTranslation = 0
+                            gestureProgress = progress
+                        }
+                        guard let last = lastTranslation else { return }
+                        gestureProgress = min(1, max(0, gestureProgress - (y - last) / travel))
+                        lastTranslation = y
+                        if !reduceMotion {
+                            if Date() < settlingUntil {
+                                // Retarget an in-flight settle rather than jumping to its endpoint.
+                                withAnimation(.interactiveSpring(response: 0.15, dampingFraction: 1, blendDuration: 0)) {
+                                    progress = gestureProgress
+                                }
+                            } else {
+                                // During the drag, geometry follows immediately. Do
+                                // not animate every scroll inset update or its text.
+                                var transaction = Transaction(animation: nil)
+                                transaction.disablesAnimations = true
+                                withTransaction(transaction) { progress = gestureProgress }
+                            }
+                        }
+                    }
+                    .onEnded { value in
+                        guard lastTranslation != nil else { return }
+                        let projected = gestureProgress - (value.predictedEndTranslation.height - value.translation.height) / travel * 0.35
+                        lastTranslation = nil
+                        settle(projected >= 0.5 ? 1 : 0)
+                    }
+            )
+            .onChange(of: dragActive) { active in
+                guard !active else { return }
+                // A cancelled drag snaps to its nearest endpoint. Normal
+                // onEnded clears the marker before this deferred check.
+                DispatchQueue.main.async {
+                    guard lastTranslation != nil else { return }
+                    lastTranslation = nil
+                    settle(gestureProgress >= 0.5 ? 1 : 0)
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                header(progress) { settle(0) }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 2)
+                    .padding(.bottom, 7)
+                    .background(alignment: .top) {
+                        // The lower edge is 26pt inside the instrument's top
+                        // region, following the marked line. This is behind the
+                        // floating instrument AND the top controls, never over
+                        // their labels or live canvas.
+                        GeometryReader { proxy in
+                            let top = max(0, proxy.frame(in: .global).minY)
+                            let depth: CGFloat = 26
+                            let height = max(1, top + depth)
+                            let fadeStart = max(0, (height - 56) / height)
+                            let fadeMiddle = max(fadeStart, (height - 22) / height)
+                            Rectangle()
+                                .fill(.regularMaterial)
+                                .frame(width: proxy.size.width, height: height)
+                                .mask {
+                                    LinearGradient(stops: [
+                                        .init(color: .black, location: 0),
+                                        .init(color: .black, location: fadeStart),
+                                        .init(color: .black.opacity(0.55), location: fadeMiddle),
+                                        .init(color: .clear, location: 1)
+                                    ], startPoint: .top, endPoint: .bottom)
+                                }
+                                .offset(y: -top)
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                    .zIndex(1)
+            }
+    }
+
+    private func settle(_ target: CGFloat) {
+        gestureProgress = target
+        settlingUntil = reduceMotion ? .distantPast : Date().addingTimeInterval(0.35)
+        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 1, blendDuration: 0)) {
+            progress = target
+        }
+    }
+}
+
 // MARK: - Preview canvas
 
 private struct LiveDashboardPreviewCanvas: View {
@@ -1724,7 +2042,7 @@ private struct ShareableURL: Identifiable, Equatable {
     var id: String { url.path }
 }
 
-private struct ActivityShareSheet: UIViewControllerRepresentable {
+struct ActivityShareSheet: UIViewControllerRepresentable {
     let items: [Any]
     let onComplete: () -> Void
 
@@ -1762,7 +2080,7 @@ private struct WelcomeNoticeOverlay: View {
                     HStack(spacing: 12) {
                         IconTile(systemName: "checkmark.shield.fill", tint: DS.accent, size: 40)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("欢迎使用 NinebotDash")
+                            Text("欢迎使用骑行监测")
                                 .font(.headline.weight(.bold))
                                 .foregroundStyle(DS.textPrimary)
                             Text("开源免费，首次使用请花 30 秒看完")
@@ -1916,9 +2234,9 @@ private struct SettingsSheet: View {
     @Environment(\.openURL) private var openURL
     @ObservedObject var controller: DashboardController
     @Binding var appearance: PanelAppearance
+    @Environment(\.dismiss) private var dismiss
     let onOpenWhatsNew: () -> Void
     let onOpenWelcomeNotice: () -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var navigationPath: [Subpage] = []
     @State private var copiedURLHint = false
 

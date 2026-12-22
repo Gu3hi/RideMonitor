@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -13,7 +14,7 @@ import NinebotDashCore
 /// Native iOS Security.framework Keychain store persisting Ninebot BLE credentials (SN + BLE key)
 /// and custom vehicle profile securely on-device (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`).
 final class KeychainCredentialStore: NinebotCredentialStoreProtocol {
-    private let service = "com.zyfzsi.ninebotdash.ble"
+    private let service = "com.gushi.ridemonitor.ble"
     private let credentialsAccount = "ble_v2_credentials"
     private let pairedCredentialsAccount = "ble_paired_credentials"
     private let profileAccount = "vehicle_profile"

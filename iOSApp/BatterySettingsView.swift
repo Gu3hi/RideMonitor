@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -24,6 +25,8 @@ struct BatterySettingsView: View {
     @State private var capacityDraft: String = ""
     @State private var lanbaoMatchCodeDraft: String = ""
     @State private var showBMSScanner = false
+    @State private var showMeterScanner = false
+    @State private var meterMatchCodeDraft = ""
     @State private var showXiaohaScanner = false
 
     private let capacityPresets: [Double] = [20, 24, 32, 45, 50, 60, 100]
@@ -52,6 +55,7 @@ struct BatterySettingsView: View {
         Form {
             liveStatusSection
             smartBMSSection
+            meterSection
             xiaohaSection
             voltageSimulationSection
         }
@@ -68,6 +72,7 @@ struct BatterySettingsView: View {
         .onAppear {
             capacityDraft = formatCapacity(controller.batterySettings.batteryCapacityAh)
             lanbaoMatchCodeDraft = controller.bmsConfig.lanbaoMatchCode
+            meterMatchCodeDraft = controller.meterConfig.lanbaoMatchCode
         }
         .onDisappear {
             commitPendingDrafts()
@@ -77,6 +82,13 @@ struct BatterySettingsView: View {
                             start: controller.startBMSScan, stop: controller.stopBMSScan) { device in
                 controller.selectBMSDevice(device)
                 showBMSScanner = false
+            }
+        }
+        .sheet(isPresented: $showMeterScanner) {
+            BMSScannerSheet(scan: controller.meterDeviceScan,
+                            start: controller.startMeterScan, stop: controller.stopMeterScan) { device in
+                controller.selectMeterDevice(device)
+                showMeterScanner = false
             }
         }
         .sheet(isPresented: $showXiaohaScanner) {
@@ -98,6 +110,7 @@ struct BatterySettingsView: View {
     private func commitPendingDrafts() {
         commitCapacityDraftIfValid()
         commitLanbaoMatchCodeIfChanged()
+        commitMeterMatchCode()
     }
 
     private var liveStatusSection: some View {
@@ -183,7 +196,7 @@ struct BatterySettingsView: View {
     private var smartBMSSection: some View {
         Section {
             Toggle(
-                "启用蓝牙 BMS / 计量模块直连",
+                "启用蓝牙电池保护板直连",
                 isOn: Binding(
                     get: { bmsCfg.enabled },
                     set: { enabled in
@@ -196,7 +209,7 @@ struct BatterySettingsView: View {
 
             if bmsCfg.enabled {
                 Picker(
-                    "BMS / 计量模块协议",
+                    "保护板协议",
                     selection: Binding(
                         get: { bmsCfg.kind },
                         set: { kind in
@@ -206,7 +219,7 @@ struct BatterySettingsView: View {
                         }
                     )
                 ) {
-                    ForEach(BMSKind.allCases) { kind in
+                    ForEach(BMSKind.allCases.filter { $0 != .lanbao && $0 != .luxing || $0 == bmsCfg.kind }) { kind in
                         Text(kind.displayName).tag(kind)
                     }
                 }
@@ -378,7 +391,7 @@ struct BatterySettingsView: View {
                 }
             }
         } header: {
-            Text("蓝牙 BMS / 计量模块（独立通道 · 仅只读）")
+            Text("蓝牙保护板（独立通道 · 仅只读）")
         } footer: {
             Text("支持极空 (JK)、嘉佰达/小象 (JBD)、蚂蚁 (ANT 新旧双代)、达锂/百衡 (Daly 三代)、天邦达、彦阳 (YYBMS) 保护板及蓝宝 (Lanbao FA50) / 陆行 (LuXing EM02) 计量模块；与九号车机及远驱控制器蓝牙完全独立可同时在线，锁屏后台可持续刷新真实电量。全程仅发送只读状态查询帧，绝不修改保护板或计量模块参数。")
         }
@@ -429,7 +442,7 @@ struct BatterySettingsView: View {
         if let lo = t.minCellVolts, let hi = t.maxCellVolts {
             parts.append(String(format: "单体 %.3f~%.3fV", lo, hi))
         }
-        if let d = t.deltaCellMillivolts { parts.append("压差 \(d)mV") }
+        if let d = t.deltaCellMillivolts { parts.append(String(format: "压差 %.3f V", Double(d) / 1000)) }
         if let rem = t.remainingCapacityAh {
             if let des = t.designCapacityAh, des > 0 {
                 parts.append(String(format: "余量 %.1f/%.0fAh", rem, des))
@@ -457,6 +470,93 @@ struct BatterySettingsView: View {
             extra.append("保护状态正常")
         }
         return extra.joined(separator: " · ")
+    }
+
+    private var meterSection: some View {
+        Section {
+            Toggle("打开 App 自动连接已保存设备", isOn: $controller.autoConnectSavedDevices)
+            Toggle("启用独立计量器", isOn: Binding(
+                get: { controller.meterConfig.enabled },
+                set: { enabled in
+                    var next = controller.meterConfig
+                    next.enabled = enabled
+                    controller.updateMeterConfig(next)
+                }
+            ))
+            if controller.meterConfig.enabled {
+                Picker("计量器协议", selection: Binding(
+                    get: { controller.meterConfig.kind == .luxing ? BMSKind.luxing : .lanbao },
+                    set: { kind in
+                        var next = controller.meterConfig
+                        next.kind = kind
+                        controller.updateMeterConfig(next)
+                    }
+                )) {
+                    Text(BMSKind.lanbao.displayName).tag(BMSKind.lanbao)
+                    Text(BMSKind.luxing.displayName).tag(BMSKind.luxing)
+                }
+                if controller.meterConfig.kind != .luxing {
+                    HStack {
+                        Text("蓝宝匹配码")
+                        Spacer()
+                        SecureField("默认 666666", text: $meterMatchCodeDraft)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .frame(width: 132)
+                        Button("应用") { commitMeterMatchCode() }
+                            .buttonStyle(.bordered)
+                            .disabled(!LanbaoBMSDriver.isValidMatchCodeInput(meterMatchCodeDraft))
+                    }
+                }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(controller.meterState.statusText)
+                        if !controller.meterConfig.deviceNameHint.isEmpty {
+                            Text(controller.meterConfig.deviceNameHint).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button(controller.isMeterActive ? "断开" : "连接") {
+                        commitMeterMatchCode()
+                        controller.toggleMeterConnection()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!controller.meterConfig.isDeviceConfigured && !controller.isMeterActive)
+                }
+                Button("扫描并选择计量器") { showMeterScanner = true }
+                if controller.meterConfig.isDeviceConfigured {
+                    Button("清除计量器", role: .destructive) {
+                        controller.disconnectMeter()
+                        var next = controller.meterConfig
+                        next.preferredDeviceID = nil
+                        next.deviceNameHint = ""
+                        controller.updateMeterConfig(next)
+                    }
+                }
+                if controller.meterState.isConnected {
+                    let t = controller.meterTelemetry
+                    Text([t.socPercent.map { "\($0)%" },
+                          t.packVoltageVolts.map { String(format: "%.2f V", $0) },
+                          t.currentAmps.map { String(format: "%+.2f A", $0) }].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption.monospacedDigit()).foregroundStyle(DS.green)
+                }
+            }
+        } header: {
+            Text("蓝牙计量器（独立连接）")
+        } footer: {
+            Text("计量器与保护板可同时在线。仅自动连接手动选定的设备，MOS 温度与单体来自独立保护板；计量器数据单独记录。")
+        }
+    }
+
+    private func commitMeterMatchCode() {
+        let cleaned = meterMatchCodeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard LanbaoBMSDriver.isValidMatchCodeInput(cleaned) else { return }
+        let stored = cleaned == "666666" ? "" : cleaned
+        guard stored != controller.meterConfig.lanbaoMatchCode else { return }
+        var next = controller.meterConfig
+        next.lanbaoMatchCode = stored
+        controller.updateMeterConfig(next)
     }
 
     private var xiaohaSection: some View {
@@ -551,7 +651,7 @@ struct BatterySettingsView: View {
                     }
                 )
             ) {
-                ForEach(BatteryVoltagePlatform.allCases) { p in
+                ForEach(BatteryVoltagePlatform.allCases.filter { $0 != .v76 || controller.batterySettings.batteryChemistry != .leadAcid || controller.batterySettings.voltagePlatform == .v76 }) { p in
                     Text(p.displayName).tag(p)
                 }
             }
@@ -563,6 +663,7 @@ struct BatterySettingsView: View {
                     set: { chem in
                         var next = controller.batterySettings
                         next.batteryChemistry = chem
+                        if chem == .leadAcid && next.voltagePlatform == .v76 { next.voltagePlatform = .auto48Or72 }
                         controller.updateBatterySettings(next, resetEstimator: true)
                     }
                 )
@@ -624,7 +725,7 @@ struct BatterySettingsView: View {
         } header: {
             Text("无原厂电量显示：实时电压估算电量")
         } footer: {
-            Text("连接车机蓝牙后，若车辆无原厂电量显示（始终为 0%），会自动读取电池实时电压并在仪表显示；同时支持自动识别 48V / 60V / 72V 平台（亦可手动指定），结合电池容量智能估算平滑电量。若在上方 BMS 中开启「用 App 能量积分估算电量」，也会使用这里的平台、类型与容量参数。")
+            Text("连接车机蓝牙后，若车辆无原厂电量显示（始终为 0%），会自动读取电池实时电压并在仪表显示；同时支持自动识别 48V / 60V / 72V 平台（亦可手动指定），结合电池容量智能估算平滑电量。76V 锂电平台需手动指定，估算曲线按三元 21 串或磷酸铁锂 24 串计算；请选择与电池相符的类型。实测电压和设备直报电量不受影响。若在上方 BMS 中开启「用 App 能量积分估算电量」，也会使用这里的平台、类型与容量参数。")
         }
     }
 

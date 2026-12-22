@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -450,26 +451,33 @@ public final class SPDControllerDriver: ExternalControllerDriver {
                     telemetry.detectedProtocolLabel = label
 
                     telemetry.packVoltageVolts = voltageVolts
+                    telemetry.rideFieldStamps["packVoltageVolts"] = now
                     telemetry.lineCurrentAmps = busCurrentAmps
+                    telemetry.rideFieldStamps["lineCurrentAmps"] = now
                     let watts = voltageVolts * busCurrentAmps
                     telemetry.powerWatts = watts
+                    telemetry.rideFieldStamps["powerWatts"] = now
                     if watts > telemetry.peakPowerWatts { telemetry.peakPowerWatts = watts }
                     if watts < telemetry.peakRegenWatts { telemetry.peakRegenWatts = watts }
 
                     telemetry.rawRpm = rawRpm
+                    telemetry.rideFieldStamps["rawRpm"] = now
                     let (rpm, kmh) = Self.computeSpeed(
                         rawRpm: rawRpm,
                         controllerSpeedKmh: ctrlSpeedKmh,
                         config: config
                     )
                     telemetry.motorRpm = rpm
+                    telemetry.rideFieldStamps["motorRpm"] = now
                     telemetry.speedKmh = kmh
                     telemetry.lastSpeedUpdatedAt = now
                     telemetry.lastSpeedUpdatedUptime = uptime
 
                     telemetry.controllerTempC = mosTempC
+                    telemetry.rideFieldStamps["controllerTempC"] = now
                     if phaseCurrentAmps <= 3200.0 {
                         telemetry.phaseACurrentAmps = phaseCurrentAmps
+                        telemetry.rideFieldStamps["phaseACurrentAmps"] = now
                     }
                     if let mt = cachedMotorTempC {
                         telemetry.motorTempC = mt
@@ -491,10 +499,12 @@ public final class SPDControllerDriver: ExternalControllerDriver {
                     if motorTempC >= -50 && motorTempC <= 260 {
                         cachedMotorTempC = motorTempC
                         telemetry.motorTempC = motorTempC
+                        telemetry.rideFieldStamps["motorTempC"] = now
                     }
                     let foldedFault: UInt16 = (faultHi != 0) ? (faultLo | 0x8000) : faultLo
                     cachedFaultFlags = foldedFault
                     telemetry.faultFlags = foldedFault
+                    telemetry.rideFieldStamps["faultFlags"] = now
                     telemetry.lastUpdatedAt = now
                     telUpdated = true
                 } else if featureId == 0x0C && regCount >= 3 {
@@ -505,9 +515,11 @@ public final class SPDControllerDriver: ExternalControllerDriver {
                     let ebsActive = (statusBits & (1 << 4)) != 0
                     cachedBrakeActive = ebsActive
                     telemetry.brakeActive = ebsActive
+                    telemetry.rideFieldStamps["brakeActive"] = now
                     if gearVal >= 0 && gearVal <= 15 {
                         cachedGear = gearVal
                         telemetry.gear = gearVal
+                        telemetry.rideFieldStamps["gear"] = now
                     }
                     telemetry.lastUpdatedAt = now
                     telUpdated = true

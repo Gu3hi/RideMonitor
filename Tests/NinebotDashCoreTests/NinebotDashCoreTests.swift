@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -1191,6 +1192,20 @@ final class NinebotDashCoreTests: XCTestCase {
         XCTAssertFalse(XiaohaAdvertisementParser.matchesBinding(neighbor, boundPrefix: "HBB1000000001", boundDeviceID: nil))
         XCTAssertTrue(XiaohaAdvertisementParser.matchesBinding(real!, boundPrefix: nil, boundDeviceID: "DEV-UUID-1"))
         XCTAssertFalse(XiaohaAdvertisementParser.matchesBinding(neighbor, boundPrefix: nil, boundDeviceID: "DEV-UUID-1"))
+    }
+
+    func testManual76VoltPlatformUsesMatchingLithiumSeries() throws {
+        let config = BatterySettingsConfig(voltagePlatform: .v76)
+        let decoded = try JSONDecoder().decode(BatterySettingsConfig.self, from: JSONEncoder().encode(config))
+        XCTAssertEqual(decoded.voltagePlatform, .v76)
+        XCTAssertEqual(BatteryVoltagePlatform.v76.fixedNominalVoltage, 76)
+        let estimate = VoltageBatteryEstimator().update(voltageVolts: 77.46, powerWatts: 0, config: decoded, uptime: 1)
+        XCTAssertEqual(estimate.nominalVoltage, 76)
+        XCTAssertTrue((40...50).contains(estimate.percent))
+        XCTAssertEqual(VoltageBatteryEstimator.lookupOCVSocPercent(voltage: 84, nominalVoltage: 76, chemistry: .lfp), 100)
+        XCTAssertEqual(VoltageBatteryEstimator.lookupOCVSocPercent(voltage: 84, nominalVoltage: 72, chemistry: .ternaryLithium), 100)
+        XCTAssertLessThan(VoltageBatteryEstimator.lookupOCVSocPercent(voltage: 84, nominalVoltage: 76, chemistry: .ternaryLithium), 100)
+        XCTAssertEqual(VoltageBatteryEstimator.detectNominalVoltage(voltage: 77.46), 72)
     }
 
     func testVoltageBatteryEstimatorAutoPlatformSagHysteresisAndAhRate() {
@@ -5054,6 +5069,61 @@ final class NinebotDashCoreTests: XCTestCase {
         XCTAssertEqual(client.telemetry.tirePressure.rearPressureBar ?? -1, 2.6, accuracy: 0.001)
     }
 
+    func testRecordingKeepsOriginalTelemetryAfterControllerTakesOver() throws {
+        let transport = MockBLETransport()
+        let vehicle = try MockNinebotV2VehicleResponder(sn: Self.vecSN, bleKeyHex: Self.vecBLEKeyHex16)
+        vehicle.setRegister(board: 0x01, register: 0x26, uint16LE: 310)
+        vehicle.setRegister(board: 0x01, register: 0xBD, uint16LE: 1234)
+        vehicle.setRegister(board: 0x01, register: 0xB5, uint16LE: 42)
+        vehicle.setRegister(board: 0x01, register: 0xB2, uint16LE: 0xD801)
+        vehicle.attach(to: transport)
+        let timing = NinebotBLETelemetryClient.TimingConfig(authTimeoutSec: 1, requestTimeoutSec: 0.08,
+            pollIntervalSec: 0.01, backgroundStandbyPollIntervalSec: 0.04, externalControllerYieldPollIntervalSec: 0.025)
+        let client = NinebotBLETelemetryClient(transport: transport, timing: timing)
+        defer { client.disconnect(); client.syncBarrier() }
+        client.setBackgroundMotionDetectionEnabled(true)
+        client.setBackgroundStandbyMode(true)
+        client.connect(credentials: NinebotBLECredentials(sn: Self.vecSN, bleKeyHex: Self.vecBLEKeyHex16), profile: .defaultTwoWheeler)
+        let ready = Date().addingTimeInterval(2)
+        while Date() < ready && !(client.state.isConnected && client.telemetry.speedKmh != nil) { Thread.sleep(forTimeInterval: 0.01) }
+        XCTAssertTrue(client.state.isConnected)
+        XCTAssertNotNil(client.telemetry.speedKmh)
+        // Starts from locked-screen standby, then the external controller takes over.
+        client.setRideRecordingDemand(true)
+        client.setBackgroundStandbyMode(false)
+        client.setExternalControllerYieldMode(true)
+        client.syncBarrier()
+        let offset = vehicle.auditedRequests.count
+        func count(_ register: UInt8) -> Int {
+            vehicle.auditedRequests.dropFirst(offset).filter { !$0.isHandshake && $0.command == 0x01 && $0.board == 0x01 && $0.register == register }.count
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline && (count(0x26) < 3 || count(0xBD) < 3 || count(0xB5) < 1 || count(0xB9) < 1) {
+            Thread.sleep(forTimeInterval: 0.015)
+        }
+        XCTAssertGreaterThanOrEqual(count(0x26), 3)
+        XCTAssertGreaterThanOrEqual(count(0xBD), 3)
+        XCTAssertGreaterThanOrEqual(count(0xB5), 1)
+        XCTAssertGreaterThanOrEqual(count(0xB9), 1)
+        client.setRideRecordingDemand(false)
+        client.syncBarrier()
+        // Idle automatic-motion mode preserves slow original speed reads, but never power.
+        Thread.sleep(forTimeInterval: 0.2)
+        let autoSpeed = count(0x26), autoPower = count(0xBD)
+        let idleDeadline = Date().addingTimeInterval(4)
+        while Date() < idleDeadline && count(0x26) == autoSpeed { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertGreaterThan(count(0x26), autoSpeed)
+        XCTAssertEqual(count(0xBD), autoPower)
+        client.setBackgroundMotionDetectionEnabled(false)
+        client.syncBarrier()
+        // With automatic recording switched off, yield must not keep querying speed/power.
+        Thread.sleep(forTimeInterval: 0.2)
+        let idleSpeed = count(0x26), idlePower = count(0xBD)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(count(0x26), idleSpeed)
+        XCTAssertEqual(count(0xBD), idlePower)
+    }
+
     func testExternalControllerYieldModePreservesTPMSWithoutNosStarvationOrTransientDrop() throws {
         // 1. Regression for Issue #85: Yield mode + active NOS + active gear must NEVER starve TPMS (0x04:0x8A)
         let transport = MockBLETransport()
@@ -5419,6 +5489,11 @@ final class NinebotDashCoreTests: XCTestCase {
         XCTAssertNil(TirePressureReading.decode(Data([0, 0, 130, 120, 70, 65])))
         let emptyTp = try XCTUnwrap(TirePressureReading.decode(Data(repeating: 0, count: 10)))
         XCTAssertFalse(emptyTp.hasSamples)
+        let noSensors = try XCTUnwrap(TirePressureReading.decode(Data([0, 0, 0, 0, 40, 40, 0, 0, 0, 0])))
+        XCTAssertFalse(noSensors.hasSamples)
+        let oneColdSensor = try XCTUnwrap(TirePressureReading.decode(Data([0, 0, 0, 120, 40, 40, 0, 0, 0, 0])))
+        XCTAssertNil(oneColdSensor.rearTemperatureC)
+        XCTAssertEqual(oneColdSensor.frontTemperatureC, 0)
 
         // b[2]=130 -> rear 2.6 bar, b[3]=120 -> front 2.4 bar, b[4]=70 -> rear 30°C, b[5]=65 -> front 25°C
         let rawTp = Data([0x01, 0x00, 130, 120, 70, 65, 0x00, 0x00, 0x00, 0x00])
@@ -7770,6 +7845,77 @@ final class NinebotDashCoreTests: XCTestCase {
         pinClient.syncBarrier()
     }
 
+    func testVehicleControllerIgnitionLinkGate() {
+        var gate = VehicleControllerLinkGate()
+        XCTAssertNil(gate.observe(power: false, stamp: 1, now: 1, enabled: true, isActive: false))
+        XCTAssertNil(gate.observe(power: true, stamp: 2, now: 11, enabled: true, isActive: false))
+        XCTAssertEqual(gate.observe(power: true, stamp: 3, now: 3, enabled: true, isActive: false), .connect)
+        XCTAssertNil(gate.observe(power: true, stamp: 3, now: 4, enabled: true, isActive: false))
+        XCTAssertNil(gate.observe(power: true, stamp: 4, now: 4, enabled: true, isActive: true))
+        XCTAssertEqual(gate.observe(power: false, stamp: 5, now: 5, enabled: true, isActive: true), .disconnect)
+        XCTAssertEqual(gate.observe(power: true, stamp: 6, now: 6, enabled: true, isActive: false), .connect)
+        gate.manualDisconnect()
+        XCTAssertNil(gate.observe(power: true, stamp: 15, now: 15, enabled: true, isActive: false))
+        XCTAssertNil(gate.observe(power: false, stamp: 16, now: 16, enabled: true, isActive: false))
+        XCTAssertEqual(gate.observe(power: true, stamp: 17, now: 17, enabled: true, isActive: false), .connect)
+        gate.manualConnect()
+        XCTAssertNil(gate.observe(power: false, stamp: 18, now: 18, enabled: true, isActive: true))
+    }
+
+    func testProximityColdLaunchRestoresCalibrationAndPromotesKnownLink() throws {
+        let id = UUID().uuidString
+        let foreign = UUID().uuidString
+        let calibrated = try XCTUnwrap(VehicleProximityProfile.calibrate(sn: Self.vecSN, id: id,
+            samples: [-63, -60, -62, -60, -59, -58, -61]))
+        // Relaunch: calibration persisted, gate reconstructed, no advertised
+        // service/name needed. Use actual connected-link RSSI receipts.
+        let restored = try JSONDecoder().decode(VehicleProximityProfile.self,
+                                                from: JSONEncoder().encode(calibrated))
+        XCTAssertEqual(calibrated, restored)
+        var gate = VehicleProximityGate()
+        XCTAssertFalse(gate.observe(id: foreign, rssi: -30, uptime: 1, profile: restored))
+        XCTAssertFalse(gate.observe(id: id, rssi: -86, uptime: 2, profile: restored))
+        XCTAssertFalse(gate.observe(id: id, rssi: -62, uptime: 3, profile: restored))
+        XCTAssertFalse(gate.observe(id: id, rssi: -61, uptime: 4.2, profile: restored))
+        XCTAssertTrue(gate.observe(id: id, rssi: -60, uptime: 5.4, profile: restored))
+        XCTAssertEqual(VehicleProximityProbePromotion.resolve(expectedID: id, probeID: id,
+                                                              isConnecting: false, isConnected: true), .connected)
+        XCTAssertEqual(VehicleProximityProbePromotion.resolve(expectedID: id, probeID: id,
+                                                              isConnecting: true, isConnected: false), .pending)
+        XCTAssertEqual(VehicleProximityProbePromotion.resolve(expectedID: id, probeID: foreign,
+                                                              isConnecting: false, isConnected: true), .none)
+        XCTAssertEqual(VehicleProximityProbePromotion.resolve(expectedID: id, probeID: id,
+                                                              isConnecting: false, isConnected: false), .none)
+        XCTAssertEqual(VehicleProximityProbePromotion.resolve(expectedID: nil, probeID: id,
+                                                              isConnecting: false, isConnected: true), .none)
+    }
+
+    func testVehicleProximityCalibrationAndGate() throws {
+        let id = UUID().uuidString
+        let other = UUID().uuidString
+        let sn = Self.vecSN
+        XCTAssertNil(VehicleProximityProfile.calibrate(sn: sn, id: id, samples: [-50, -51]))
+        XCTAssertNil(VehicleProximityProfile.calibrate(sn: sn, id: id, samples: [-90, -89, -80, -50, -30, -20, -18]))
+        let p = try XCTUnwrap(VehicleProximityProfile.calibrate(sn: sn, id: id, samples: [-63, -60, -62, -60, -59, -58, -90, -61, 127]))
+        XCTAssertEqual(p.referenceRSSI, -60)
+        XCTAssertEqual(p.threshold, -66)
+        var gate = VehicleProximityGate()
+        XCTAssertFalse(gate.observe(id: other, rssi: -20, uptime: 1, profile: p))
+        XCTAssertFalse(gate.observe(id: id, rssi: 0, uptime: 1, profile: p))
+        XCTAssertFalse(gate.observe(id: id, rssi: -70, uptime: 1, profile: p))
+        XCTAssertFalse(gate.observe(id: id, rssi: -62, uptime: 2, profile: p))
+        XCTAssertFalse(gate.observe(id: id, rssi: -62, uptime: 2, profile: p))
+        XCTAssertFalse(gate.observe(id: id, rssi: -62, uptime: 2.3, profile: p))
+        XCTAssertTrue(gate.observe(id: id, rssi: -62, uptime: 2.6, profile: p))
+        XCTAssertFalse(gate.observe(id: id, rssi: -65, uptime: 3, profile: p, backgroundCoalesced: true))
+        XCTAssertTrue(gate.observe(id: id, rssi: -59, uptime: 4, profile: p, backgroundCoalesced: true))
+        let credentials = NinebotBLECredentials(sn: sn, bleKeyHex: Self.vecBLEKeyHex16, preferredPeripheralID: id)
+        XCTAssertTrue(p.matches(credentials))
+        var different = credentials
+        different.preferredPeripheralID = other
+        XCTAssertFalse(p.matches(different))
+    }
+
     func testBackgroundPowerPolicyAndVideoDemandGate() throws {
         // 1. BackgroundPowerPolicy render loop gate
         XCTAssertTrue(BackgroundPowerPolicy.shouldRunRenderLoop(
@@ -7804,6 +7950,10 @@ final class NinebotDashCoreTests: XCTestCase {
         ))
 
         // 2. BackgroundPowerPolicy BLE standby & sensor pause
+        XCTAssertFalse(BackgroundPowerPolicy.shouldUseBLEBackgroundStandby(
+            appForeground: false, isStreaming: false, hasHTTPStreamClients: false,
+            powerSavingEnabled: true, rideRecording: true
+        ))
         XCTAssertTrue(BackgroundPowerPolicy.shouldUseBLEBackgroundStandby(
             appForeground: false,
             isStreaming: false,
@@ -8028,6 +8178,21 @@ final class NinebotDashCoreTests: XCTestCase {
             "Standby must never poll high-frequency speed or power registers"
         )
         XCTAssertEqual(client.telemetry.effectiveVehiclePoweredOn, true)
+
+        // Opt-in motion recognition retains the slow standby cadence and only
+        // adds existing read-only speed queries; it must retain power checks.
+        client.setBackgroundMotionDetectionEnabled(true)
+        client.syncBarrier()
+        let motionBaseline = vehicle.auditedRequests.count
+        Thread.sleep(forTimeInterval: 1.0)
+        client.syncBarrier()
+        let motionReads = Array(vehicle.auditedRequests.dropFirst(motionBaseline)).filter { !$0.isHandshake && $0.command == 0x01 }
+        XCTAssertTrue(motionReads.contains { $0.board == 0x01 && $0.register == 0x26 })
+        XCTAssertTrue(motionReads.contains { $0.board == 0x01 && $0.register == 0xB2 })
+        XCTAssertLessThanOrEqual(motionReads.count, 6)
+        XCTAssertFalse(motionReads.contains { $0.board == 0x01 && $0.register == 0xBD })
+        client.setBackgroundMotionDetectionEnabled(false)
+        client.syncBarrier()
 
         // Exit standby -> immediately resumes high-frequency speed reads
         let resumeBaseline = vehicle.auditedRequests.count

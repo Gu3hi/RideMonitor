@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -492,6 +493,7 @@ public final class YanyangBMSDriver: BMSDriver {
         telemetry.cellCount = cellCount
         telemetry.packVoltageVolts = voltageVolts
         telemetry.currentAmps = currentAmps
+        telemetry.ridePackStamp = now
         stampProtocolMeta(into: &telemetry, now: now, uptime: uptime)
         telemetry.refreshDerivedMetrics()
 
@@ -521,6 +523,9 @@ public final class YanyangBMSDriver: BMSDriver {
         let actualAh = Double(BMSChecksum.readUInt16LE(payload, at: 14)) / 10.0
         applyCapacityAndSoc(designAh: designAh, actualAh: actualAh, soc: socRaw, into: &telemetry)
 
+        telemetry.rideSOCStamp = now
+        telemetry.rideCapacityStamp = now
+        telemetry.rideTempStamp = now
         stampProtocolMeta(into: &telemetry, now: now, uptime: uptime)
         telemetry.refreshDerivedMetrics()
 
@@ -541,6 +546,7 @@ public final class YanyangBMSDriver: BMSDriver {
     ) -> Bool {
         guard payload.count >= 4 else { return false }
         applyTemperatureRegisters(reg112B0: payload[0], reg112B1: payload[1], reg113B0: payload[2], reg113B1: payload[3], into: &telemetry)
+        telemetry.rideTempStamp = now
         stampProtocolMeta(into: &telemetry, now: now, uptime: uptime)
 
         hasReceivedValidDataFrame = true
@@ -567,6 +573,8 @@ public final class YanyangBMSDriver: BMSDriver {
         let actualAh = Double(BMSChecksum.readUInt16LE(payload, at: 2)) / 10.0
         applyCapacityAndSoc(designAh: designAh, actualAh: actualAh, soc: socRaw, into: &telemetry)
 
+        telemetry.rideSOCStamp = now
+        telemetry.rideCapacityStamp = now
         stampProtocolMeta(into: &telemetry, now: now, uptime: uptime)
         telemetry.refreshDerivedMetrics()
 
@@ -601,6 +609,7 @@ public final class YanyangBMSDriver: BMSDriver {
         telemetry.cellCount = telemetry.cellCount ?? cells.count
         telemetry.cellVoltagesVolts = cells
         telemetry.deltaCellMillivolts = nil // Let refreshDerivedMetrics() recompute accurately from latest cells
+        telemetry.rideCellStamp = now
         stampProtocolMeta(into: &telemetry, now: now, uptime: uptime)
         telemetry.refreshDerivedMetrics()
 
@@ -624,6 +633,8 @@ public final class YanyangBMSDriver: BMSDriver {
         let warnings = BMSChecksum.readUInt32LE(payload, at: 8)
         applyRunState(runState1, into: &telemetry)
         applyWarnings(warnings, into: &telemetry)
+        telemetry.rideSwitchStamp = now
+        telemetry.rideFaultStamp = now
         stampProtocolMeta(into: &telemetry, now: now, uptime: uptime)
 
         hasReceivedValidDataFrame = true
@@ -643,6 +654,7 @@ public final class YanyangBMSDriver: BMSDriver {
     ) -> Bool {
         guard payload.count >= 4 else { return false }
         applyRunState(BMSChecksum.readUInt32LE(payload, at: 0), into: &telemetry)
+        telemetry.rideSwitchStamp = now
         stampProtocolMeta(into: &telemetry, now: now, uptime: uptime)
 
         hasReceivedValidDataFrame = true
@@ -662,6 +674,7 @@ public final class YanyangBMSDriver: BMSDriver {
     ) -> Bool {
         guard payload.count >= 4 else { return false }
         applyWarnings(BMSChecksum.readUInt32LE(payload, at: 0), into: &telemetry)
+        telemetry.rideFaultStamp = now
         stampProtocolMeta(into: &telemetry, now: now, uptime: uptime)
 
         hasReceivedValidDataFrame = true
@@ -682,6 +695,7 @@ public final class YanyangBMSDriver: BMSDriver {
         guard payload.count >= 4 else { return false }
         let mask = BMSChecksum.readUInt32LE(payload, at: 0)
         telemetry.balancingActive = (mask != 0)
+        telemetry.rideSwitchStamp = now
         stampProtocolMeta(into: &telemetry, now: now, uptime: uptime)
 
         hasReceivedValidDataFrame = true

@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -264,11 +265,19 @@ public struct TirePressureReading: Equatable, Codable, Sendable {
         func sample(_ idx: Int) -> Double? {
             b[idx] == 0 ? nil : Double(b[idx])
         }
+        let frontPressure = sample(3).map { $0 / 50.0 }
+        let rearPressure = sample(2).map { $0 / 50.0 }
+        func temperature(_ index: Int, pressure: Double?) -> Double? {
+            guard let raw = sample(index) else { return nil }
+            // N70C without a TPMS sensor may return raw 40 (0°C) with
+            // an absent pressure. A genuine 0°C paired with pressure is valid.
+            return raw == 40 && pressure == nil ? nil : raw - 40.0
+        }
         return TirePressureReading(
-            frontPressureBar: sample(3).map { $0 / 50.0 },
-            frontTemperatureC: sample(5).map { $0 - 40.0 },
-            rearPressureBar: sample(2).map { $0 / 50.0 },
-            rearTemperatureC: sample(4).map { $0 - 40.0 },
+            frontPressureBar: frontPressure,
+            frontTemperatureC: temperature(5, pressure: frontPressure),
+            rearPressureBar: rearPressure,
+            rearTemperatureC: temperature(4, pressure: rearPressure),
             isSamplePreview: false
         )
     }

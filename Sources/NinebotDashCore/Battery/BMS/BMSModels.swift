@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -200,6 +201,25 @@ public struct BMSTelemetry: Sendable, Equatable {
     public var minCellVolts: Double?
     public var maxCellVolts: Double?
     public var deltaCellMillivolts: Int?
+    /// Measurements originating in a single validated status frame, not a merged cache.
+    public var ridePackStamp: Date?
+    public var rideSOCStamp: Date?
+    public var rideCapacityStamp: Date?
+    public var rideCellStamp: Date?
+    public var rideTempStamp: Date?
+    public var rideFaultStamp: Date?
+    public var rideSwitchStamp: Date?
+    public var rideSampleTimestamp: Date?
+    public var rideSampleCellSpreadMillivolts: Int?
+    public var rideSampleBatteryTempC: Double?
+    public var rideSampleMOSTempC: Double?
+
+    mutating func markRideSample(at timestamp: Date, cellSpread: Int?, temperatures: [Double], mos: Double?) {
+        rideSampleTimestamp = timestamp
+        rideSampleCellSpreadMillivolts = cellSpread.flatMap { (0...5500).contains($0) ? $0 : nil }
+        rideSampleBatteryTempC = temperatures.filter { $0.isFinite && $0 != -40 && (-60...150).contains($0) }.max()
+        rideSampleMOSTempC = mos.flatMap { $0.isFinite && $0 != -40 && (-60...150).contains($0) ? $0 : nil }
+    }
 
     public var temperaturesC: [Double] = []
     public var mosfetTempC: Double?
@@ -209,6 +229,9 @@ public struct BMSTelemetry: Sendable, Equatable {
     public var balancingActive: Bool?
     public var faultCode: UInt64 = 0
     public var faultSummary: String?
+    // Modified 2026-12-22: expose raw words only where ANT modern frames supply them.
+    public var antProtectionBits: UInt64?
+    public var antWarningBits: UInt64?
 
     public var detectedKind: BMSKind?
     public var detectedProtocolLabel: String?
@@ -272,6 +295,17 @@ public struct BMSTelemetry: Sendable, Equatable {
         minCellVolts = nil
         maxCellVolts = nil
         deltaCellMillivolts = nil
+        ridePackStamp = nil
+        rideSOCStamp = nil
+        rideCapacityStamp = nil
+        rideCellStamp = nil
+        rideTempStamp = nil
+        rideFaultStamp = nil
+        rideSwitchStamp = nil
+        rideSampleTimestamp = nil
+        rideSampleCellSpreadMillivolts = nil
+        rideSampleBatteryTempC = nil
+        rideSampleMOSTempC = nil
         temperaturesC.removeAll()
         mosfetTempC = nil
         chargeMosfetOn = nil
@@ -279,6 +313,8 @@ public struct BMSTelemetry: Sendable, Equatable {
         balancingActive = nil
         faultCode = 0
         faultSummary = nil
+        antProtectionBits = nil
+        antWarningBits = nil
         lastUpdatedAt = nil
         lastUpdatedUptime = nil
     }

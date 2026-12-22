@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -126,7 +127,7 @@ public final class ExternalRouteImporter {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let pattern = #"(?:https?://|amapuri://|iosamap://|androidamap://|ninebotdash://)[^\s<>\"'\u3000-\u303F\uFF00-\uFFEF]+"#
+        let pattern = #"(?:https?://|amapuri://|iosamap://|androidamap://|ninebotdash://|gushi-ridemonitor://)[^\s<>\"'\u3000-\u303F\uFF00-\uFFEF]+"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
             return nil
         }
@@ -147,7 +148,7 @@ public final class ExternalRouteImporter {
                 token.removeLast()
             }
             let scheme = extractScheme(token)
-            if scheme == "ninebotdash" {
+            if scheme == "ninebotdash" || scheme == "gushi-ridemonitor" {
                 let items = rawQueryItems(from: token)
                 if let wrapped = items.first(where: { $0.0 == "url" || $0.0 == "link" || $0.0 == "text" })?.1,
                    let inner = extractSupportedURLString(from: percentDecodeOnce(wrapped)) {

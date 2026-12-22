@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -339,6 +340,15 @@ public final class JikongBMSDriver: BMSDriver {
         telemetry.lastUpdatedUptime = uptime
         telemetry.refreshDerivedMetrics()
 
+        telemetry.ridePackStamp = now
+        telemetry.rideSOCStamp = now
+        telemetry.rideCapacityStamp = now
+        telemetry.rideCellStamp = now
+        telemetry.rideTempStamp = now
+        telemetry.rideFaultStamp = now
+        telemetry.rideSwitchStamp = now
+        telemetry.markRideSample(at: now, cellSpread: Int((deltaV * 1000.0).rounded()),
+                                 temperatures: temps, mos: mosTemp)
         lastCellInfoUptime = uptime
         result.validFrames += 1
         result.telemetryUpdated = true

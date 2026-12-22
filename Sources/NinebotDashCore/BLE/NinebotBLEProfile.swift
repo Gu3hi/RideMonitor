@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -349,6 +350,17 @@ public struct VehicleBLETelemetry: Sendable, Equatable {
     public var lastPowerUpdatedUptime: TimeInterval?
     public var lastBatteryUpdatedUptime: TimeInterval?
     public var lastVoltageUpdatedUptime: TimeInterval?
+    public var lastEstimatedRangeUpdatedUptime: TimeInterval?
+    public var lastRemainingRangeUpdatedUptime: TimeInterval?
+    public var lastTripMaxUpdatedUptime: TimeInterval?
+    public var lastTripAvgUpdatedUptime: TimeInterval?
+    public var lastPowerStateUpdatedUptime: TimeInterval?
+    public var lastDISPowerUpdatedUptime: TimeInterval?
+    public var lastVCUPowerUpdatedUptime: TimeInterval?
+    public var effectiveVehiclePowerUpdatedUptime: TimeInterval? {
+        if disStatusRaw != nil { return lastDISPowerUpdatedUptime }
+        return disStatusSupported ? nil : lastVCUPowerUpdatedUptime
+    }
     public var lastRangeUpdatedUptime: TimeInterval?
     public var lastTripDistanceUpdatedUptime: TimeInterval?
     public var lastTripDurationUpdatedUptime: TimeInterval?
@@ -458,8 +470,10 @@ public struct VehicleBLETelemetry: Sendable, Equatable {
             lastTireUpdatedUptime = nil
         case .disStatus:
             disStatusRaw = nil
+            lastDISPowerUpdatedUptime = nil
         case .mainPower:
             mainPowerRaw = nil
+            lastVCUPowerUpdatedUptime = nil
         case .nos:
             nosPercent = nil
             nosOpen = nil
@@ -500,6 +514,13 @@ public struct VehicleBLETelemetry: Sendable, Equatable {
         lastPowerUpdatedUptime = nil
         lastBatteryUpdatedUptime = nil
         lastVoltageUpdatedUptime = nil
+        lastEstimatedRangeUpdatedUptime = nil
+        lastRemainingRangeUpdatedUptime = nil
+        lastTripMaxUpdatedUptime = nil
+        lastTripAvgUpdatedUptime = nil
+        lastPowerStateUpdatedUptime = nil
+        lastDISPowerUpdatedUptime = nil
+        lastVCUPowerUpdatedUptime = nil
         lastRangeUpdatedUptime = nil
         lastTripDistanceUpdatedUptime = nil
         lastTripDurationUpdatedUptime = nil
@@ -598,17 +619,21 @@ public struct VehicleBLETelemetry: Sendable, Equatable {
         case .estimatedRange:
             guard u16 != 0xFFFF else { return false }
             estimatedRangeKm = Double(u16) * 0.1
+            lastEstimatedRangeUpdatedUptime = uptime
             lastRangeUpdatedUptime = uptime
         case .remainingRange:
             guard u16 != 0xFFFF else { return false }
             remainingRangeKm = Double(u16) * 0.1
+            lastRemainingRangeUpdatedUptime = uptime
             lastRangeUpdatedUptime = uptime
         case .tripMaxSpeed:
             guard u16 != 0xFFFF else { return false }
             tripMaxSpeedKmh = Double(u16) * 0.1
+            lastTripMaxUpdatedUptime = uptime
         case .tripAvgSpeed:
             guard u16 != 0xFFFF else { return false }
             tripAvgSpeedKmh = Double(u16) * 0.1
+            lastTripAvgUpdatedUptime = uptime
         case .tripDistance:
             // Verified on Gen2 Ninebot two-wheelers (e.g. MMAX90): DIS 0x01:0xB9 is in 0.1 km (100 m) units; 0xFFFF = invalid.
             guard u16 != 0xFFFF else { return false }
@@ -621,9 +646,13 @@ public struct VehicleBLETelemetry: Sendable, Equatable {
             lastTripDurationUpdatedUptime = uptime
         case .disStatus:
             disStatusRaw = u16
+            lastDISPowerUpdatedUptime = uptime
+            lastPowerStateUpdatedUptime = uptime
             disStatusSupported = true
         case .mainPower:
             mainPowerRaw = u16
+            lastVCUPowerUpdatedUptime = uptime
+            lastPowerStateUpdatedUptime = uptime
         case .nos:
             // Factory `rNos` (`DIS 0x01:0x5E`, 2B): low byte = nos_value (0..100%), high byte = nos_open (0/1).
             guard u16 != 0xFFFF, b0 <= 100, b1 <= 1 else { return false }

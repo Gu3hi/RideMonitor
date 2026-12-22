@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -29,9 +30,154 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
     private var notifyCharacteristic: CBCharacteristic?
 
     private var userScanning = false
+    // The system pending link works even when this known peripheral does not
+    // advertise NUS (or is already linked by iOS). It is NOT a telemetry
+    // connection: no service discovery, authentication or characteristic writes
+    // until the calibrated proximity gate promotes it.
+    enum VehicleRSSISource: Equatable, Sendable { case advertisement, probe, calibration }
+    private var proximityTargetID: String?
+    private var proximityProbePeripheral: CBPeripheral?
+    private var proximityProbeTimer: DispatchSourceTimer?
+    private var proximityPromotionID: String?
+    private var proximityPromotionTimeout: DispatchWorkItem?
+    private var proximityProbeRetry: DispatchWorkItem?
+    var onVehicleRSSI: ((String, Int, VehicleRSSISource) -> Void)?
+    var onProximityProbeStatus: ((String) -> Void)?
+
+    func configureProximityScan(deviceID: String?) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if self.proximityTargetID != deviceID {
+                self.proximityTargetID = deviceID
+                if self.proximityPromotionID == nil {
+                    self.clearProximityProbeOnQueue(cancelConnection: true)
+                }
+                self.syncUnderlyingScanOnQueue()
+            }
+            // A foreground wake or Bluetooth state transition may make the saved
+            // UUID retrievable again even if the desired target did not change.
+            self.ensureProximityProbeOnQueue()
+        }
+    }
+
+    func prepareProximityPromotion(deviceID: String) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.proximityPromotionID = deviceID
+            self.proximityTargetID = nil
+            self.stopProximityProbeTimerOnQueue()
+            self.proximityProbeRetry?.cancel()
+            self.proximityProbeRetry = nil
+            self.syncUnderlyingScanOnQueue()
+            self.proximityPromotionTimeout?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.proximityPromotionID == deviceID else { return }
+                self.proximityPromotionID = nil
+                self.clearProximityProbeOnQueue(cancelConnection: true)
+                self.ensureProximityProbeOnQueue()
+            }
+            self.proximityPromotionTimeout = work
+            self.queue.asyncAfter(deadline: .now() + 10, execute: work)
+        }
+    }
+
+    private func ensureProximityProbeOnQueue() {
+        guard central.state == .poweredOn, let id = proximityTargetID,
+              let uuid = UUID(uuidString: id), proximityPromotionID == nil,
+              activePeripheral == nil, pendingConnectSNHint == nil else { return }
+        if let existing = proximityProbePeripheral {
+            if existing.state == .connected { startProximityProbeTimerOnQueue() }
+            return
+        }
+        guard let target = discoveredPeripherals[uuid] ?? central.retrievePeripherals(withIdentifiers: [uuid]).first,
+              target.identifier != controllerPeripheral?.identifier,
+              target.identifier != bmsPeripheral?.identifier else {
+            onProximityProbeStatus?("等待已校准车辆广播")
+            return
+        }
+        proximityProbeRetry?.cancel()
+        proximityProbeRetry = nil
+        proximityProbePeripheral = target
+        target.delegate = self
+        onProximityProbeStatus?("系统正在等待已校准车辆进入范围")
+        // Keep the pending OS connection; unlike our advertisement scan it need
+        // not see three duplicate packets or an advertised service UUID.
+        central.connect(target, options: nil)
+        if target.state == .connected { startProximityProbeTimerOnQueue() }
+    }
+
+    private func startProximityProbeTimerOnQueue() {
+        guard proximityProbeTimer == nil, let p = proximityProbePeripheral,
+              p.state == .connected, proximityTargetID != nil, proximityPromotionID == nil else { return }
+        onProximityProbeStatus?("已发现本车，等待校准距离")
+        syncUnderlyingScanOnQueue()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(1200), leeway: .milliseconds(150))
+        timer.setEventHandler { [weak self, weak p] in
+            guard let self, let p, self.proximityProbePeripheral === p,
+                  p.state == .connected, self.proximityTargetID != nil,
+                  self.proximityPromotionID == nil else { return }
+            p.readRSSI()
+        }
+        proximityProbeTimer = timer
+        timer.resume()
+    }
+
+    private func stopProximityProbeTimerOnQueue() {
+        proximityProbeTimer?.cancel()
+        proximityProbeTimer = nil
+    }
+
+    private func clearProximityProbeOnQueue(cancelConnection: Bool) {
+        stopProximityProbeTimerOnQueue()
+        proximityProbeRetry?.cancel()
+        proximityProbeRetry = nil
+        if let p = proximityProbePeripheral {
+            p.delegate = nil
+            if cancelConnection && (p.state == .connecting || p.state == .connected) {
+                central.cancelPeripheralConnection(p)
+            }
+        }
+        proximityProbePeripheral = nil
+    }
+
+    private func retryProximityProbeOnQueue() {
+        guard proximityTargetID != nil, proximityPromotionID == nil else { return }
+        clearProximityProbeOnQueue(cancelConnection: false)
+        syncUnderlyingScanOnQueue()
+        let work = DispatchWorkItem { [weak self] in self?.ensureProximityProbeOnQueue() }
+        proximityProbeRetry = work
+        queue.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
+    private func claimProximityProbeOnQueue(deviceID: String?) -> CBPeripheral? {
+        proximityPromotionTimeout?.cancel()
+        proximityPromotionTimeout = nil
+        proximityPromotionID = nil
+        proximityTargetID = nil
+        // Do not cancel a matching in-flight or completed system link.
+        if let p = proximityProbePeripheral,
+           VehicleProximityProbePromotion.resolve(expectedID: deviceID, probeID: p.identifier.uuidString,
+                                                   isConnecting: p.state == .connecting, isConnected: p.state == .connected) != .none {
+            stopProximityProbeTimerOnQueue()
+            proximityProbeRetry?.cancel()
+            proximityProbeRetry = nil
+            proximityProbePeripheral = nil
+            return p
+        }
+        clearProximityProbeOnQueue(cancelConnection: true)
+        return nil
+    }
+    func sampleConnectedVehicleRSSI() {
+        queue.async { [weak self] in
+            guard let p = self?.activePeripheral, p.state == .connected else { return }
+            p.readRSSI()
+        }
+    }
     private var pendingConnectDeviceID: String?
     private var pendingConnectSNHint: String?
     private var notifiedReady = false
+    private var vehicleDiscoveryStarted = false
     private var discoveredPeripherals: [UUID: CBPeripheral] = [:]
     private var ninebotDiscoveryEvidence: [UUID: NinebotDiscoveryEvidence] = [:]
     private var fallbackScanWhileConnecting = false
@@ -310,7 +456,11 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
                 self.triedFallbackConnectedIDs.removeAll()
             }
             self.pendingConnectSNHint = cleanedSN
-            self.attemptPendingConnectOnQueue()
+            if let probe = self.claimProximityProbeOnQueue(deviceID: self.pendingConnectDeviceID) {
+                self.initiatePeripheralConnection(probe, isSavedUUIDAttempt: true, claimedProximityProbe: true)
+            } else {
+                self.attemptPendingConnectOnQueue()
+            }
         }
     }
 
@@ -721,7 +871,8 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
         let scanForNinebot = allowConnectScan && needsScanForNinebotConnect
         let scanForController = allowConnectScan && needsScanForControllerConnect
         let scanForBMS = allowConnectScan && needsScanForBMSConnect
-        let wantScan = userScanning || controllerUserScanning || bmsUserScanning
+        let wantProximity = proximityTargetID != nil && proximityProbePeripheral?.state != .connected
+        let wantScan = wantProximity || userScanning || controllerUserScanning || bmsUserScanning
             || scanForNinebot || scanForController || scanForBMS
             || xiaohaWindowActive
         if !wantScan {
@@ -745,7 +896,7 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
                     bgUUIDs.append(u)
                 }
             }
-            if scanForNinebot && !bgUUIDs.contains(Self.nusServiceUUID) {
+            if (scanForNinebot || wantProximity) && !bgUUIDs.contains(Self.nusServiceUUID) {
                 bgUUIDs.append(Self.nusServiceUUID)
             }
             if scanForController, let profile = controllerProfile {
@@ -766,7 +917,7 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
             serviceFilter = nil
         }
 
-        let wantDuplicates = userScanning || controllerUserScanning || bmsUserScanning || xiaohaWindowActive
+        let wantDuplicates = wantProximity || userScanning || controllerUserScanning || bmsUserScanning || xiaohaWindowActive
         if !forceRestart
             && central.isScanning
             && isScanActive
@@ -997,7 +1148,8 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
     private func initiatePeripheralConnection(
         _ peripheral: CBPeripheral,
         isSavedUUIDAttempt: Bool = false,
-        isUnnamedFallback: Bool = false
+        isUnnamedFallback: Bool = false,
+        claimedProximityProbe: Bool = false
     ) {
         cancelSavedUUIDFallbackOnQueue()
         fallbackScanWhileConnecting = false
@@ -1006,6 +1158,7 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
         writeCharacteristic = nil
         notifyCharacteristic = nil
         notifiedReady = false
+        vehicleDiscoveryStarted = false
         connectingViaFallbackCandidate = isUnnamedFallback ? peripheral.identifier : nil
         connectingStartUptime = ProcessInfo.processInfo.systemUptime
         if isUnnamedFallback {
@@ -1013,7 +1166,13 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
         }
         peripheral.delegate = self
         syncUnderlyingScanOnQueue()
-        central.connect(peripheral, options: nil)
+        if claimedProximityProbe && peripheral.state == .connected {
+            // The link is already ours. Calling connect again might never yield
+            // didConnect; begin the original service discovery explicitly.
+            centralManager(central, didConnect: peripheral)
+            return
+        }
+        if !claimedProximityProbe || peripheral.state != .connecting { central.connect(peripheral, options: nil) }
         if isSavedUUIDAttempt {
             scheduleSavedUUIDFallbackOnQueue(for: peripheral.identifier)
         }
@@ -1032,6 +1191,7 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
         writeCharacteristic = nil
         notifyCharacteristic = nil
         notifiedReady = false
+        vehicleDiscoveryStarted = false
         connectingViaFallbackCandidate = nil
         lock.withLock { _connectedPeripheralID = nil }
     }
@@ -1057,6 +1217,10 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
             if xiaohaEnabled && !xiaohaPausedForBackground {
                 rebuildXiaohaCycleTimerOnQueue(fireImmediately: true)
             }
+            if proximityTargetID != nil {
+                syncUnderlyingScanOnQueue()
+                ensureProximityProbeOnQueue()
+            }
             if userScanning {
                 emitConnectedNUSPeripheralsOnQueue()
                 syncUnderlyingScanOnQueue()
@@ -1081,6 +1245,7 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
         } else {
             stopConnectedReprobeTimerOnQueue()
             stopXiaohaCycleTimerOnQueue()
+            clearProximityProbeOnQueue(cancelConnection: false)
             cleanupActivePeripheral(cancelConnection: false)
             cleanupControllerPeripheral(cancelConnection: false)
             cleanupBMSPeripheral(cancelConnection: false)
@@ -1103,6 +1268,23 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
+        // A calibrated UUID remains authoritative even when iOS omits name and
+        // service data from a background advertisement. Do not catalogue unrelated
+        // peripherals while the only consumer is proximity detection.
+        if let target = proximityTargetID {
+            let id = peripheral.identifier.uuidString
+            let matches = target.caseInsensitiveCompare(id) == .orderedSame
+            let connectable = (advertisementData[CBAdvertisementDataIsConnectable] as? NSNumber)?.boolValue ?? true
+            if matches && connectable {
+                discoveredPeripherals[peripheral.identifier] = peripheral
+                if proximityProbePeripheral?.state != .connected {
+                    onVehicleRSSI?(id, RSSI.intValue, .advertisement)
+                }
+                ensureProximityProbeOnQueue()
+            }
+            if !userScanning && !controllerUserScanning && !bmsUserScanning && !xiaohaWindowActive &&
+               !needsScanForNinebotConnect && !needsScanForControllerConnect && !needsScanForBMSConnect { return }
+        }
         let advName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let gapName = (peripheral.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1318,7 +1500,13 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        if peripheral === proximityProbePeripheral {
+            if proximityPromotionID == nil { startProximityProbeTimerOnQueue() }
+            return
+        }
         if peripheral.identifier == activePeripheral?.identifier {
+            guard !vehicleDiscoveryStarted else { return }
+            vehicleDiscoveryStarted = true
             cancelSavedUUIDFallbackOnQueue()
             fallbackScanWhileConnecting = false
             stopConnectedReprobeTimerOnQueue()
@@ -1354,6 +1542,10 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        if peripheral === proximityProbePeripheral {
+            retryProximityProbeOnQueue()
+            return
+        }
         if peripheral.identifier == activePeripheral?.identifier {
             if connectingViaFallbackCandidate == peripheral.identifier {
                 triedFallbackConnectedIDs[peripheral.identifier] = ProcessInfo.processInfo.systemUptime
@@ -1375,6 +1567,10 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        if peripheral === proximityProbePeripheral {
+            retryProximityProbeOnQueue()
+            return
+        }
         if peripheral.identifier == activePeripheral?.identifier {
             let elapsed = ProcessInfo.processInfo.systemUptime - connectingStartUptime
             if connectingViaFallbackCandidate == peripheral.identifier && (!notifiedReady || elapsed < 8.0) {
@@ -1419,6 +1615,16 @@ final class CoreBluetoothTransport: NSObject, BLETransport, CBCentralManagerDele
     }
 
     // MARK: - CBPeripheralDelegate
+
+    func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        guard error == nil, peripheral.state == .connected else { return }
+        if peripheral === proximityProbePeripheral, proximityTargetID != nil, proximityPromotionID == nil {
+            onVehicleRSSI?(peripheral.identifier.uuidString, RSSI.intValue, .probe)
+        } else if peripheral.identifier == activePeripheral?.identifier {
+            onVehicleRSSI?(peripheral.identifier.uuidString, RSSI.intValue, .calibration)
+        }
+    }
+
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         if peripheral.identifier == activePeripheral?.identifier {

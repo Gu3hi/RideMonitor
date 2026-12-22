@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -232,8 +233,10 @@ public final class VoltageBatteryEstimator {
         isLowLoad: Bool
     ) -> Int {
         if let fixed = platform.fixedNominalVoltage {
-            lockedAutoNominalVoltage = fixed
-            return fixed
+            // A 76 V lithium preset is not a lead-acid block configuration.
+            let compatible = fixed == 76 && chemistry == .leadAcid ? 72 : fixed
+            lockedAutoNominalVoltage = compatible
+            return compatible
         }
         let (lowCut, highCut) = Self.autoThresholds(for: chemistry)
         if let locked = lockedAutoNominalVoltage {
@@ -293,7 +296,7 @@ public final class VoltageBatteryEstimator {
         case .ternaryLithium:
             // Standard e-bike NCM series counts: 48V = 13S, 60V = 16S, 72V = 20S
             // Calibrated against real-vehicle 20S pack measurements (73.89V @ ~46% SOC).
-            let cells: Double = nominalVoltage <= 52 ? 13.0 : (nominalVoltage <= 64 ? 16.0 : 20.0)
+            let cells: Double = nominalVoltage == 76 ? 21 : (nominalVoltage <= 52 ? 13 : (nominalVoltage <= 64 ? 16 : 20))
             let perCell: [Double] = [3.20, 3.48, 3.58, 3.63, 3.67, 3.72, 3.78, 3.86, 3.95, 4.06, 4.20]
             return perCell.map { $0 * cells }
 

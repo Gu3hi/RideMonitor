@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -825,9 +826,10 @@ public enum BackgroundPowerPolicy {
         appForeground: Bool,
         isStreaming: Bool,
         hasHTTPStreamClients: Bool,
-        powerSavingEnabled: Bool
+        powerSavingEnabled: Bool,
+        rideRecording: Bool = false
     ) -> Bool {
-        powerSavingEnabled && !appForeground && !isStreaming && !hasHTTPStreamClients
+        !rideRecording && powerSavingEnabled && !appForeground && !isStreaming && !hasHTTPStreamClients
     }
 
     /// Returns true when GPS + 50 Hz IMU sensors should pause in background.

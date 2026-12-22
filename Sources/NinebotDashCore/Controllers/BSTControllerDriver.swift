@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -248,21 +249,34 @@ public final class BSTControllerDriver: ExternalControllerDriver {
             lastControllerSpeedKmh = speed
             let watts = volts * amps
             telemetry.rawRpm = Int(rpm.rounded())
+            telemetry.rideFieldStamps["rawRpm"] = now
             telemetry.motorRpm = rpm
+            telemetry.rideFieldStamps["motorRpm"] = now
             telemetry.speedKmh = speed * calibration(config)
             telemetry.packVoltageVolts = volts
+            telemetry.rideFieldStamps["packVoltageVolts"] = now
             telemetry.lineCurrentAmps = amps
+            telemetry.rideFieldStamps["lineCurrentAmps"] = now
             telemetry.phaseACurrentAmps = abs(phaseAmps)
+            telemetry.rideFieldStamps["phaseACurrentAmps"] = now
             telemetry.phaseCCurrentAmps = nil
+            telemetry.rideFieldStamps["phaseCCurrentAmps"] = now
             telemetry.powerWatts = watts
+            telemetry.rideFieldStamps["powerWatts"] = now
             telemetry.peakPowerWatts = max(telemetry.peakPowerWatts, watts)
             telemetry.peakRegenWatts = min(telemetry.peakRegenWatts, watts)
             telemetry.controllerTempC = Int(mos.rounded())
+            telemetry.rideFieldStamps["controllerTempC"] = now
             telemetry.motorTempC = nil
+            telemetry.rideFieldStamps["motorTempC"] = now
             telemetry.batteryPercent = nil
+            telemetry.rideFieldStamps["batteryPercent"] = now
             telemetry.gear = nil
+            telemetry.rideFieldStamps["gear"] = now
             telemetry.brakeActive = nil
+            telemetry.rideFieldStamps["brakeActive"] = now
             telemetry.faultFlags = nil
+            telemetry.rideFieldStamps["faultFlags"] = now
             telemetry.lastSpeedUpdatedAt = now
             telemetry.lastSpeedUpdatedUptime = uptime
             telemetry.lastUpdatedAt = now

@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -209,6 +210,10 @@ final class SmartBMSTests: XCTestCase {
         XCTAssertEqual(tel24.cycleCount, 48)
         XCTAssertEqual(tel24.cellCount, 20)
         XCTAssertEqual(tel24.deltaCellMillivolts, 10)
+        XCTAssertEqual(tel24.rideSampleTimestamp, tel24.lastUpdatedAt)
+        XCTAssertEqual(tel24.rideSampleCellSpreadMillivolts, 10)
+        XCTAssertEqual(tel24.rideSampleBatteryTempC ?? 0, 26.8, accuracy: 0.1)
+        XCTAssertEqual(tel24.rideSampleMOSTempC ?? 0, 34.5, accuracy: 0.1)
         XCTAssertEqual(tel24.mosfetTempC ?? 0, 34.5, accuracy: 0.1)
         XCTAssertEqual(tel24.temperaturesC.first ?? 0, 26.8, accuracy: 0.1)
         XCTAssertTrue(tel24.detectedProtocolLabel?.contains("24S") == true)
@@ -274,10 +279,16 @@ final class SmartBMSTests: XCTestCase {
         XCTAssertEqual(tel.temperaturesC.count, 2)
         XCTAssertEqual(tel.temperaturesC[0], 24.5, accuracy: 0.2)
 
+        let packStamp = tel.ridePackStamp
+        XCTAssertNotNil(packStamp)
+        XCTAssertNil(tel.rideCellStamp)
+
         // 2. Cell voltages frame
         let cells = Self.makeJBDCellsFrame(cellsMv: [3780, 3785, 3772, 3790])
         let rc = driver.ingestNotification(cells, into: &tel, now: Date(), uptime: 5.2)
         XCTAssertEqual(rc.validFrames, 1)
+        XCTAssertEqual(tel.rideCellStamp, tel.lastUpdatedAt)
+        XCTAssertEqual(tel.ridePackStamp, packStamp)
         XCTAssertEqual(tel.deltaCellMillivolts, 18)
 
         // 3. High-current /10 scaling flag
@@ -343,6 +354,9 @@ final class SmartBMSTests: XCTestCase {
         Self.putUInt32LE(&f, at: dyn + 50, 60_000_000) // 60 Ah
         Self.putUInt32LE(&f, at: dyn + 54, 40_800_000) // 40.8 Ah
         Self.putUInt16LE(&f, at: dyn + 82, 15)         // 15 mV delta
+        f[12] = 1 // protection bit 16
+        f[15] = 4 // protection bit 42
+        f[23] = 8 // warning bit 43
         let crc = BMSChecksum.crc16Modbus(f[1..<(totalLen - 4)])
         Self.putUInt16LE(&f, at: totalLen - 4, crc)
         f[totalLen - 2] = 0xAA; f[totalLen - 1] = 0x55
@@ -350,11 +364,19 @@ final class SmartBMSTests: XCTestCase {
         let rm = modernDriver.ingestNotification(Data(f), into: &modernTel, now: Date(), uptime: 10.0)
         XCTAssertEqual(rm.validFrames, 1)
         XCTAssertEqual(modernTel.socPercent, 68)
+        XCTAssertEqual(modernTel.antProtectionBits, (1 << 16) | (1 << 42))
+        XCTAssertEqual(modernTel.antWarningBits, 1 << 43)
         XCTAssertEqual(modernTel.packVoltageVolts ?? 0, 76.40, accuracy: 0.01)
         XCTAssertEqual(modernTel.currentAmps ?? 0, -15.2, accuracy: 0.05)
         XCTAssertEqual(modernTel.dischargePowerWatts ?? 0, 76.40 * 15.2, accuracy: 1.0)
         XCTAssertEqual(modernTel.mosfetTempC ?? 0, 33.0, accuracy: 0.1)
         XCTAssertEqual(modernTel.deltaCellMillivolts, 15)
+        XCTAssertEqual(modernTel.rideSampleTimestamp, modernTel.lastUpdatedAt)
+        XCTAssertEqual(modernTel.ridePackStamp, modernTel.rideCellStamp)
+        XCTAssertEqual(modernTel.rideTempStamp, modernTel.rideCellStamp)
+        XCTAssertEqual(modernTel.rideSampleCellSpreadMillivolts, 15)
+        XCTAssertEqual(modernTel.rideSampleBatteryTempC, 27)
+        XCTAssertEqual(modernTel.rideSampleMOSTempC, 33)
 
         // Modern ANT regen / charging frame: raw negative current (-45 -> +4.5A charging, negative discharge power)
         Self.putInt16LE(&f, at: dyn + 40, -45)
@@ -373,11 +395,60 @@ final class SmartBMSTests: XCTestCase {
         let rl = legacyDriver.ingestNotification(lf, into: &legacyTel, now: Date(), uptime: 12.0)
         XCTAssertEqual(rl.validFrames, 1)
         XCTAssertEqual(legacyTel.socPercent, 41)
+        XCTAssertNil(legacyTel.antProtectionBits)
+        XCTAssertNil(legacyTel.antWarningBits)
         XCTAssertEqual(legacyTel.packVoltageVolts ?? 0, 54.2, accuracy: 0.05)
         XCTAssertEqual(legacyTel.currentAmps ?? 0, -8.0, accuracy: 0.05)
         XCTAssertEqual(legacyTel.dischargePowerWatts ?? 0, 54.2 * 8.0, accuracy: 1.0)
         XCTAssertEqual(legacyTel.deltaCellMillivolts, 30)
+        XCTAssertEqual(legacyTel.rideSampleTimestamp, legacyTel.lastUpdatedAt)
+        XCTAssertEqual(legacyTel.rideSampleCellSpreadMillivolts, 30)
+        XCTAssertNil(legacyTel.rideSampleMOSTempC)
         XCTAssertEqual(legacyTel.temperaturesC.last, -4)
+    }
+
+    func testANT21CellMOSWithUnconnectedProbes() {
+        let driver = ANTBMSDriver()
+        var telemetry = BMSTelemetry()
+        let cells = 21, probes = 4
+        let dyn = (cells + probes) * 2
+        let payloadLen = 84 + dyn - 6
+        let totalLen = payloadLen + 10
+        var f = [UInt8](repeating: 0, count: totalLen)
+        f[0] = 0x7E; f[1] = 0xA1; f[2] = 0x11; f[5] = UInt8(payloadLen)
+        f[8] = UInt8(probes); f[9] = UInt8(cells)
+        for i in 0..<cells { Self.putUInt16LE(&f, at: 34 + i * 2, 3640) }
+        let base = 34 + cells * 2
+        for i in 0..<probes { Self.putInt16LE(&f, at: base + i * 2, -40) }
+        Self.putInt16LE(&f, at: base + probes * 2, 8) // actual MOS field
+        Self.putInt16LE(&f, at: base + (probes + 1) * 2, 9) // equalizer, not MOS
+        Self.putUInt16LE(&f, at: dyn + 38, 7645)
+        Self.putUInt16LE(&f, at: dyn + 42, 42)
+        Self.putUInt16LE(&f, at: totalLen - 4, BMSChecksum.crc16Modbus(f[1..<(totalLen - 4)]))
+        f[totalLen - 2] = 0xAA; f[totalLen - 1] = 0x55
+        let result = driver.ingestNotification(Data(f), into: &telemetry, now: Date(), uptime: 10)
+        XCTAssertEqual(result.validFrames, 1)
+        XCTAssertEqual(telemetry.cellCount, 21)
+        XCTAssertEqual(telemetry.mosfetTempC, 8)
+        XCTAssertEqual(telemetry.rideSampleMOSTempC, 8)
+        XCTAssertTrue(telemetry.temperaturesC.isEmpty)
+        XCTAssertNil(telemetry.rideSampleBatteryTempC)
+    }
+
+    func testRideSnapshotFollowsCurrentPolarityAndClearsOnDisconnect() {
+        let date = Date(timeIntervalSince1970: 2)
+        var data = BMSTelemetry()
+        data.currentAmps = 22
+        data.markRideSample(at: date, cellSpread: 0, temperatures: [-40, 0, .infinity], mos: -40)
+        XCTAssertEqual(data.rideSampleCellSpreadMillivolts, 0)
+        XCTAssertEqual(data.rideSampleBatteryTempC, 0)
+        XCTAssertNil(data.rideSampleMOSTempC)
+        data = data.applyingCurrentPolarity(invert: true)
+        XCTAssertEqual(data.currentAmps, -22)
+        XCTAssertEqual(data.rideSampleTimestamp, date)
+        data.clearLiveReadings()
+        XCTAssertNil(data.rideSampleTimestamp)
+        XCTAssertNil(data.rideSampleCellSpreadMillivolts)
     }
 
     func testANTEndpointsUseTheAdvertisedRolesAndKeepTheLegacyChannelFirst() {
@@ -1402,6 +1473,34 @@ final class SmartBMSTests: XCTestCase {
         return makeLanbaoFrame(payload: d, command: LanbaoBMSDriver.auxCommandCode)
     }
 
+    func testIndependentANTAndLanbaoClientsDoNotReplaceEachOther() {
+        let antTransport = MockBMSBLETransport()
+        antTransport.simulatedServiceUUID = "FFE0"
+        let meterTransport = MockBMSBLETransport()
+        let board = SmartBMSBLEClient(transport: antTransport)
+        let meter = SmartBMSBLEClient(transport: meterTransport)
+        board.connect(config: BMSConfig(enabled: true, kind: .ant, deviceNameHint: "ANT-BLE", preferredDeviceID: "BOARD"))
+        meter.connect(config: BMSConfig(enabled: true, kind: .lanbao, deviceNameHint: "BlueBabe", preferredDeviceID: "METER"))
+        for _ in 0..<2 { board.syncBarrier(); meter.syncBarrier() }
+        antTransport.simulateNotification(Self.makeLegacyANTFrame())
+        meterTransport.simulateNotification(Self.makeLanbaoMainFrame(voltageCentiV: 7645,
+            currentCentiA: -5120, socDeciPct: 420, tempC: 11, remainingMicro10Ah: 3_360_000,
+            powerW: -3914, relayBrand: 1, relayName: "ANT", maxCellMv: 3642, minCellMv: 3639, deltaMv: 3))
+        board.syncBarrier(); meter.syncBarrier()
+        XCTAssertEqual(board.telemetry.detectedKind, .ant)
+        XCTAssertEqual(board.telemetry.socPercent, 41)
+        XCTAssertEqual(meter.telemetry.detectedKind, .lanbao)
+        XCTAssertEqual(meter.telemetry.currentAmps ?? 0, -51.2, accuracy: 0.01)
+        XCTAssertEqual(meter.telemetry.rideSampleCellSpreadMillivolts, 3)
+        XCTAssertTrue(meterTransport.writtenFrames.allSatisfy(LanbaoBMSDriver.isPermittedReadOnlyCommand))
+        meter.disconnect()
+        meter.syncBarrier()
+        XCTAssertTrue(board.state.isConnected)
+        XCTAssertEqual(board.telemetry.socPercent, 41)
+        XCTAssertFalse(meter.state.isConnected)
+        board.disconnect(); board.syncBarrier()
+    }
+
     func testLanbaoDecodingPollingMatchCodeAndAutoDetect() throws {
         // 1. Profile, advertisement inference & non-collision checks
         XCTAssertEqual(LanbaoBMSDriver.bleProfileStatic.preferredServiceUUIDs, ["FFE0"])
@@ -1494,6 +1593,10 @@ final class SmartBMSTests: XCTestCase {
         XCTAssertEqual(tel.maxCellVolts ?? 0, 3.852, accuracy: 0.001)
         XCTAssertEqual(tel.minCellVolts ?? 0, 3.838, accuracy: 0.001)
         XCTAssertEqual(tel.deltaCellMillivolts, 14)
+        let mainSampleTimestamp = tel.rideSampleTimestamp
+        XCTAssertEqual(mainSampleTimestamp, tel.lastUpdatedAt)
+        XCTAssertEqual(tel.rideSampleCellSpreadMillivolts, 14)
+        XCTAssertEqual(tel.rideSampleBatteryTempC, 27)
         XCTAssertTrue(tel.cellVoltagesVolts.isEmpty)
 
         // Follow-up poll emits aux request (cmd=2) shortly after first main frame
@@ -1518,6 +1621,8 @@ final class SmartBMSTests: XCTestCase {
             offset = end
         }
         XCTAssertEqual(auxValid, 1)
+        XCTAssertEqual(tel.rideSampleTimestamp, mainSampleTimestamp)
+        XCTAssertNotEqual(tel.rideSampleTimestamp, tel.lastUpdatedAt)
         XCTAssertEqual(tel.cellCount, 20)
         XCTAssertEqual(tel.designCapacityAh ?? 0, 40.0, accuracy: 0.05)
         XCTAssertEqual(tel.cycleCount, 128)

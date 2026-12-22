@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -234,6 +235,12 @@ public final class JBDBMSDriver: BMSDriver {
         telemetry.firmwareVersion = swStr
         telemetry.detectedKind = .jbd
         telemetry.detectedProtocolLabel = useDeciScale ? "嘉佰达 JBD (大电流 v\(swStr))" : "嘉佰达 / 小象 JBD (v\(swStr))"
+        telemetry.ridePackStamp = now
+        telemetry.rideSOCStamp = now
+        telemetry.rideCapacityStamp = now
+        telemetry.rideTempStamp = now
+        telemetry.rideFaultStamp = now
+        telemetry.rideSwitchStamp = now
         telemetry.lastUpdatedAt = now
         telemetry.lastUpdatedUptime = uptime
         telemetry.refreshDerivedMetrics()
@@ -268,6 +275,7 @@ public final class JBDBMSDriver: BMSDriver {
             telemetry.cellCount = cells.count
         }
         telemetry.detectedKind = .jbd
+        telemetry.rideCellStamp = now
         telemetry.lastUpdatedAt = now
         telemetry.lastUpdatedUptime = uptime
         telemetry.refreshDerivedMetrics()

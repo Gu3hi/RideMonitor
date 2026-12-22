@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -118,6 +119,17 @@ struct BLESettingsView: View {
     private var settingsForm: some View {
         Form {
             statusAndPrioritySection
+            Section("无感连接") {
+                NavigationLink {
+                    VehicleProximityCalibrationView(controller: controller)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("车头一米信号校准")
+                        Text(controller.matchingProximityProfile.map { "已校准 · \($0.referenceRSSI) dBm" } ?? "校准后靠近车辆自动连接")
+                            .font(.footnote).foregroundStyle(DS.textSecondary)
+                    }
+                }
+            }
             oneClickPairingSection
             if controller.hasEverConnectedBLE {
                 tftProjectionSection
@@ -1020,6 +1032,76 @@ private struct BLEOneClickPairingScanner: View {
             return "等待完整车辆蓝牙名称或可连接广播…"
         }
         return "检测到九号车辆蓝牙，点击开始按 P 键配对"
+    }
+}
+/// Uses the phone's actual authenticated vehicle RSSI, never a simulated reading.
+struct VehicleProximityCalibrationView: View {
+    @ObservedObject var controller: DashboardController
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                GroupCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .font(.system(size: 32, weight: .medium))
+                            .foregroundStyle(DS.accentText)
+                        Text("站在车头前约 1 米").font(.title2.bold())
+                        Text("先连接已配对的原车蓝牙，手机保持平常骑行时的握持方向。校准仅采集信号强度，不修改车辆设置。")
+                            .font(.subheadline).foregroundStyle(DS.textSecondary)
+                        if controller.proximityCalibrating {
+                            Text(controller.proximityCalibrationRSSI.map { "\($0) dBm" } ?? "等待信号")
+                                .font(.title.monospacedDigit().weight(.semibold))
+                            ProgressView(value: Double(controller.proximityCalibrationCount), total: 7)
+                                .tint(DS.accent)
+                        } else if let profile = controller.matchingProximityProfile {
+                            Text("\(profile.referenceRSSI) dBm")
+                                .font(.title.monospacedDigit().weight(.semibold))
+                            Text("靠近判定阈值 \(profile.threshold) dBm")
+                                .font(.footnote).foregroundStyle(DS.textSecondary)
+                            if !controller.bleState.isConnected {
+                                Text(controller.proximityProbeStatus)
+                                    .font(.subheadline.weight(.medium)).foregroundStyle(DS.textSecondary)
+                                if let live = controller.proximityLiveRSSI {
+                                    Text("最近实际信号 \(live) dBm")
+                                        .font(.footnote.monospacedDigit()).foregroundStyle(DS.textSecondary)
+                                }
+                            }
+                        }
+                        if !controller.proximityCalibrationStatus.isEmpty {
+                            Text(controller.proximityCalibrationStatus)
+                                .font(.footnote).foregroundStyle(DS.textSecondary)
+                        }
+                        Button {
+                            if controller.proximityCalibrating { controller.cancelProximityCalibration() }
+                            else { controller.beginProximityCalibration() }
+                        } label: {
+                            Text(controller.proximityCalibrating ? "取消校准" : "开始校准")
+                                .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent).tint(DS.accent)
+                        .accessibilityIdentifier("proximity-calibrate")
+                        .disabled(!controller.proximityCalibrating && (!controller.bleState.isConnected || controller.isDemoMode))
+                    }.padding(16)
+                }
+                GroupCard {
+                    SwitchRow(title: "自动连接已配置设备",
+                              subtitle: "靠近时连接原车与保护板；上电后连接已配置的控制器。",
+                              icon: "bolt.circle", tint: DS.accentText, isOn: $controller.autoConnectSavedDevices)
+                    if controller.matchingProximityProfile != nil {
+                        RowDivider()
+                        ListRow(title: "清除信号校准", subtitle: "恢复未校准时的连接方式", icon: "arrow.counterclockwise", tint: DS.textSecondary,
+                                showChevron: false, action: { controller.resetProximityCalibration() })
+                    }
+                }
+                Text("信号会受车身、墙壁和握持方向影响，并非精确测距。App 被系统挂起或强制退出时，不能保证后台扫描；靠近后打开 App 可继续识别。")
+                    .font(.footnote).foregroundStyle(DS.textSecondary)
+            }.padding(16)
+        }
+        .background(DS.bg.ignoresSafeArea())
+        .navigationTitle("无感连接校准")
+        .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { if controller.proximityCalibrating { controller.cancelProximityCalibration() } }
     }
 }
 #endif

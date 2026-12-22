@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -91,7 +92,10 @@ final class UpdateNotificationManager: NSObject, UNUserNotificationCenterDelegat
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let rawURL = response.notification.request.content.userInfo["releaseURL"] as? String
+        guard let rawURL = response.notification.request.content.userInfo["releaseURL"] as? String else {
+            completionHandler()
+            return
+        }
         let safeURLString = AppUpdateChecker.sanitizedReleaseURL(rawURL)
         if let url = URL(string: safeURLString) {
             DispatchQueue.main.async {

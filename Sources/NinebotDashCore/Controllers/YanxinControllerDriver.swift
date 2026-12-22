@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -882,33 +883,44 @@ public final class YanxinControllerDriver: ExternalControllerDriver {
                 }
 
                 telemetry.packVoltageVolts = busVoltage
+                telemetry.rideFieldStamps["packVoltageVolts"] = now
                 telemetry.lineCurrentAmps = busCurrent
+                telemetry.rideFieldStamps["lineCurrentAmps"] = now
                 let watts = busVoltage * busCurrent
                 telemetry.powerWatts = watts
+                telemetry.rideFieldStamps["powerWatts"] = now
                 if watts > telemetry.peakPowerWatts { telemetry.peakPowerWatts = watts }
                 if watts < telemetry.peakRegenWatts { telemetry.peakRegenWatts = watts }
 
                 let absPhase = abs(phaseCurrent)
                 telemetry.phaseACurrentAmps = (absPhase <= 3200.0) ? absPhase : nil
+                telemetry.rideFieldStamps["phaseACurrentAmps"] = now
 
                 telemetry.rawRpm = rawRpm
+                telemetry.rideFieldStamps["rawRpm"] = now
                 let (rpm, kmh) = Self.computeSpeed(rawRpm: rawRpm, config: config)
                 telemetry.motorRpm = rpm
+                telemetry.rideFieldStamps["motorRpm"] = now
                 telemetry.speedKmh = kmh
                 telemetry.lastSpeedUpdatedAt = now
                 telemetry.lastSpeedUpdatedUptime = uptime
 
                 telemetry.controllerTempC = (mosTemp >= -40.0 && mosTemp <= 180.0) ? Int(mosTemp.rounded()) : nil
+                telemetry.rideFieldStamps["controllerTempC"] = now
                 telemetry.motorTempC = (motorTemp >= -40.0 && motorTemp <= 220.0) ? Int(motorTemp.rounded()) : nil
+                telemetry.rideFieldStamps["motorTempC"] = now
 
                 let runW1 = UInt16(runState & 0xFFFF)
                 let runW2 = UInt16((runState >> 16) & 0xFFFF)
                 telemetry.brakeActive = ((runW1 & (1 << 7)) != 0) || ((runW2 & (1 << 15)) != 0)
+                telemetry.rideFieldStamps["brakeActive"] = now
                 telemetry.gear = Self.mapGear(rawNibble: Int(runW1 & 0x0F))
+                telemetry.rideFieldStamps["gear"] = now
 
                 let fault32 = Self.u32LE(msg, 4)
                 let faultLo = UInt16(fault32 & 0xFFFF)
                 telemetry.faultFlags = ((fault32 >> 16) != 0) ? (faultLo | 0x8000) : faultLo
+                telemetry.rideFieldStamps["faultFlags"] = now
 
                 telemetry.lastUpdatedAt = now
                 speedUpdated = true

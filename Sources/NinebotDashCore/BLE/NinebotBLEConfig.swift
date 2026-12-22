@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -508,5 +509,97 @@ private func hexNibble(_ c: Character) -> UInt8? {
     case "a"..."f": return UInt8(c.asciiValue! - Character("a").asciiValue! + 10)
     case "A"..."F": return UInt8(c.asciiValue! - Character("A").asciiValue! + 10)
     default: return nil
+    }
+}
+
+/// Local calibration for exactly one previously authenticated vehicle.
+public struct VehicleProximityProfile: Codable, Equatable, Sendable {
+    public let vehicleSN: String
+    public let peripheralID: String
+    public let referenceRSSI: Int
+    public var threshold: Int { max(-95, referenceRSSI - 6) }
+
+    public static func calibrate(sn: String, id: String, samples: [Int]) -> Self? {
+        let valid = samples.filter { (-100 ... -15).contains($0) }.sorted()
+        guard !sn.isEmpty, UUID(uuidString: id) != nil, valid.count >= 7,
+              valid[valid.count * 3 / 4] - valid[valid.count / 4] <= 12 else { return nil }
+        return Self(vehicleSN: sn, peripheralID: id, referenceRSSI: valid[valid.count / 2])
+    }
+
+    public func matches(_ credentials: NinebotBLECredentials) -> Bool {
+        credentials.sn.caseInsensitiveCompare(vehicleSN) == .orderedSame &&
+        (credentials.preferredPeripheralID == nil ||
+         credentials.preferredPeripheralID?.caseInsensitiveCompare(peripheralID) == .orderedSame)
+    }
+}
+
+/// Signal strength is not a distance sensor. Require several actual, nearby
+/// advertisements from the same calibrated peripheral, never a cached lookup.
+public struct VehicleProximityGate: Sendable {
+    private var first: TimeInterval?
+    private var last: TimeInterval?
+    private var count = 0
+    public init() {}
+    public mutating func reset() { first = nil; last = nil; count = 0 }
+    public mutating func observe(id: String, rssi: Int, uptime: TimeInterval, profile: VehicleProximityProfile,
+                                 backgroundCoalesced: Bool = false) -> Bool {
+        guard id.caseInsensitiveCompare(profile.peripheralID) == .orderedSame,
+              (-100 ... -15).contains(rssi) else { return false }
+        // iOS coalesces discoveries in the background. Use the stricter
+        // calibrated one-meter reference for a single real matching advertisement.
+        if backgroundCoalesced { reset(); return rssi >= profile.referenceRSSI }
+        guard last.map({ uptime > $0 }) ?? true else { return false }
+        if let last, uptime - last > 8 { reset() }
+        last = uptime
+        guard rssi >= profile.threshold else { first = nil; count = 0; return false }
+        if first == nil { first = uptime }
+        count += 1
+        guard count >= 3, uptime - (first ?? uptime) >= 0.5 else { return false }
+        reset()
+        return true
+    }
+}
+
+public struct VehicleControllerLinkGate: Sendable {
+    public enum Action: Equatable { case connect, disconnect }
+    private var autoOwned = false
+    private var manuallyPaused = false
+    private var lastStamp: TimeInterval?
+    private var lastAttempt = -Double.infinity
+    public init() {}
+    public mutating func resetReceipt() { lastStamp = nil }
+    public mutating func manualConnect() { autoOwned = false; manuallyPaused = false }
+    public mutating func manualDisconnect() { autoOwned = false; manuallyPaused = true }
+
+    public mutating func observe(power: Bool?, stamp: TimeInterval?, now: TimeInterval,
+                                 enabled: Bool, isActive: Bool) -> Action? {
+        guard let stamp, let power, (0...8).contains(now - stamp),
+              lastStamp.map({ stamp > $0 }) ?? true else { return nil }
+        lastStamp = stamp
+        if !power {
+            manuallyPaused = false
+            guard autoOwned else { return nil }
+            autoOwned = false
+            lastAttempt = -.infinity
+            return .disconnect
+        }
+        guard enabled, !manuallyPaused, !isActive, now - lastAttempt >= 8 else { return nil }
+        lastAttempt = now
+        autoOwned = true
+        return .connect
+    }
+}
+
+/// Promotion of a physical-only proximity probe must preserve the exact
+/// saved vehicle and must never cancel/reconnect an already usable link.
+public enum VehicleProximityProbePromotion: Equatable, Sendable {
+    case none, pending, connected
+    public static func resolve(expectedID: String?, probeID: String?,
+                               isConnecting: Bool, isConnected: Bool) -> Self {
+        guard let expectedID, let probeID,
+              expectedID.caseInsensitiveCompare(probeID) == .orderedSame else { return .none }
+        if isConnected { return .connected }
+        if isConnecting { return .pending }
+        return .none
     }
 }

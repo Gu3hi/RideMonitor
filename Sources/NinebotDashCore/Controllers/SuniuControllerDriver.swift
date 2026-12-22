@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -370,7 +371,9 @@ public final class SuniuControllerDriver: ExternalControllerDriver {
                 cachedFaultFlags = u | (q << 3) | (w << 11) | (e << 13)
                 cachedBrakeActive = ((data[2] & 0x40) != 0) || ((data[4] & 0x02) != 0)
                 telemetry.faultFlags = cachedFaultFlags
+                telemetry.rideFieldStamps["faultFlags"] = now
                 telemetry.brakeActive = cachedBrakeActive
+                telemetry.rideFieldStamps["brakeActive"] = now
 
             case SuniuBLEConstants.subFuncGear:
                 guard data.count >= 5 else { continue }
@@ -380,6 +383,7 @@ public final class SuniuControllerDriver: ExternalControllerDriver {
                 let gearNum = Int(p & 0x07) + 1
                 cachedGear = gearNum
                 telemetry.gear = gearNum
+                telemetry.rideFieldStamps["gear"] = now
 
             case SuniuBLEConstants.subRunRealtime:
                 guard data.count >= 15 else { continue }
@@ -401,23 +405,31 @@ public final class SuniuControllerDriver: ExternalControllerDriver {
 
                 telemetry.detectedProtocolLabel = label
                 telemetry.packVoltageVolts = voltageVolts
+                telemetry.rideFieldStamps["packVoltageVolts"] = now
                 telemetry.lineCurrentAmps = busCurrentAmps
+                telemetry.rideFieldStamps["lineCurrentAmps"] = now
                 let watts = voltageVolts * busCurrentAmps
                 telemetry.powerWatts = watts
+                telemetry.rideFieldStamps["powerWatts"] = now
                 if watts > telemetry.peakPowerWatts { telemetry.peakPowerWatts = watts }
                 if watts < telemetry.peakRegenWatts { telemetry.peakRegenWatts = watts }
 
                 telemetry.rawRpm = rawRpm
+                telemetry.rideFieldStamps["rawRpm"] = now
                 let (rpm, kmh) = Self.computeSpeed(rawRpm: rawRpm, config: config)
                 telemetry.motorRpm = rpm
+                telemetry.rideFieldStamps["motorRpm"] = now
                 telemetry.speedKmh = kmh
                 telemetry.lastSpeedUpdatedAt = now
                 telemetry.lastSpeedUpdatedUptime = uptime
 
                 telemetry.controllerTempC = mosTempC
+                telemetry.rideFieldStamps["controllerTempC"] = now
                 telemetry.motorTempC = motorTempC
+                telemetry.rideFieldStamps["motorTempC"] = now
                 if phaseCurrentAmps.isFinite && abs(phaseCurrentAmps) <= 3200.0 {
                     telemetry.phaseACurrentAmps = abs(phaseCurrentAmps)
+                    telemetry.rideFieldStamps["phaseACurrentAmps"] = now
                 }
                 if let g = cachedGear {
                     telemetry.gear = g

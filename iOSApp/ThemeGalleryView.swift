@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -1432,49 +1433,42 @@ struct ThemeGalleryView: View {
                 controller.selectThemeSelection(inspected.selection)
             }
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if isBlockedByBrand {
                     Image(systemName: "nosign")
-                        .font(.body.weight(.bold))
+                        .font(.subheadline.weight(.semibold))
                 } else if isAlreadyActive {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.body.weight(.bold))
+                        .font(.subheadline.weight(.semibold))
                 }
                 Text(
                     isBlockedByBrand
                         ? "仅支持九号蓝牙车型，不支持\(controller.dashboardModel.brand.displayName)"
                         : (isAlreadyActive ? "当前已使用「\(inspected.displayName)」" : "应用「\(inspected.displayName)」")
                 )
-                    .font(.headline)
-                    .lineLimit(1)
+                .font(.subheadline.weight(.semibold))
+                .multilineTextAlignment(.center)
+                // Natural width for normal titles; wrap rather than elide long
+                // imported theme names or larger accessibility text.
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, minHeight: 54)
-            .background(isDisabled ? DS.surfaceHigh : DS.accent)
-            .foregroundStyle(isBlockedByBrand ? DS.amber : (isAlreadyActive ? DS.textSecondary : DS.onAccent))
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(isBlockedByBrand ? DS.amber.opacity(0.4) : (isAlreadyActive ? DS.border : Color.clear), lineWidth: 1)
-            )
-            .shadow(color: isDisabled ? .clear : DS.accent.opacity(0.24), radius: 14, y: 5)
+            .foregroundStyle(isBlockedByBrand ? DS.amber : (isAlreadyActive ? DS.textSecondary : DS.accentText))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+            .homeFloatingGlass(in: Capsule(),
+                               tint: isBlockedByBrand ? DS.amber.opacity(0.10) : (isAlreadyActive ? nil : DS.accent.opacity(0.10)),
+                               interactive: !isDisabled)
         }
         .disabled(isDisabled)
         .buttonStyle(.plain)
+        .accessibilityIdentifier("theme-gallery-apply")
         .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
-        .background(
-            LinearGradient(
-                stops: [
-                    .init(color: DS.bg.opacity(0), location: 0),
-                    .init(color: DS.bg, location: 0.3),
-                    .init(color: DS.bg, location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .bottom)
-        )
+        .frame(maxWidth: .infinity)
+        .padding(.top, 4)
+        .padding(.bottom, 0)
+
     }
 }
 

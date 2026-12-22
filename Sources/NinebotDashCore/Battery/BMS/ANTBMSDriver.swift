@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -317,6 +318,12 @@ public final class ANTBMSDriver: BMSDriver {
         }
 
         let problemCode = Self.computeModernProblemCode(disState: disMosState, chgState: chgMosState)
+        // Modified 2026-12-22: two 64-bit LE words from the verified 7E A1 status body.
+        func readWord(at offset: Int) -> UInt64 {
+            (0..<8).reduce(UInt64(0)) { $0 | UInt64(frame[offset + $1]) << ($1 * 8) }
+        }
+        telemetry.antProtectionBits = readWord(at: 10)
+        telemetry.antWarningBits = readWord(at: 18)
 
         telemetry.socPercent = soc
         telemetry.packVoltageVolts = voltage
@@ -338,6 +345,17 @@ public final class ANTBMSDriver: BMSDriver {
         telemetry.lastUpdatedAt = now
         telemetry.lastUpdatedUptime = uptime
         telemetry.refreshDerivedMetrics()
+        telemetry.ridePackStamp = now
+        telemetry.rideSOCStamp = now
+        telemetry.rideCapacityStamp = now
+        telemetry.rideCellStamp = now
+        telemetry.rideTempStamp = now
+        telemetry.rideFaultStamp = now
+        telemetry.rideSwitchStamp = now
+        telemetry.markRideSample(at: now,
+            cellSpread: deltaMv.flatMap { (0...5500).contains($0) ? $0 : nil }
+                ?? Self.rideSpread(cells, expectedCount: cellCount),
+            temperatures: temps, mos: mosTemp)
 
         result.validFrames += 1
         result.telemetryUpdated = true
@@ -400,6 +418,8 @@ public final class ANTBMSDriver: BMSDriver {
         telemetry.chargeMosfetOn = (chgState == 0x01)
         telemetry.dischargeMosfetOn = (disState == 0x01)
         telemetry.balancingActive = (balState & 0x04) != 0
+        telemetry.antProtectionBits = nil
+        telemetry.antWarningBits = nil
         telemetry.faultCode = UInt64(problemCode)
         telemetry.faultSummary = Self.formatFaultSummary(problemCode)
         telemetry.detectedKind = .ant
@@ -407,11 +427,26 @@ public final class ANTBMSDriver: BMSDriver {
         telemetry.lastUpdatedAt = now
         telemetry.lastUpdatedUptime = uptime
         telemetry.refreshDerivedMetrics()
+        telemetry.ridePackStamp = now
+        telemetry.rideSOCStamp = now
+        telemetry.rideCapacityStamp = now
+        telemetry.rideCellStamp = now
+        telemetry.rideTempStamp = now
+        telemetry.rideFaultStamp = now
+        telemetry.rideSwitchStamp = now
+        telemetry.markRideSample(at: now, cellSpread: Self.rideSpread(cells, expectedCount: cellCount),
+                                 temperatures: temps, mos: nil)
 
         result.validFrames += 1
         result.telemetryUpdated = true
         result.detectedKind = .ant
         result.protocolLabel = telemetry.detectedProtocolLabel
+    }
+
+    private static func rideSpread(_ cells: [Double], expectedCount: Int) -> Int? {
+        guard expectedCount >= 2, cells.count == expectedCount,
+              let low = cells.min(), let high = cells.max() else { return nil }
+        return Int(((high - low) * 1000).rounded())
     }
 
     private static func computeModernProblemCode(disState: UInt8, chgState: UInt8) -> UInt16 {

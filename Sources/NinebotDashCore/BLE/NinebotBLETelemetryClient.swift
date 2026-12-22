@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -249,7 +250,13 @@ public final class NinebotBLETelemetryClient {
     private var lastYieldLowFreqUptime: TimeInterval = 0
     private var pollsSinceLastLowFreq = 0
     private var externalControllerYieldMode = false
+    private var rideRecordingDemand = false
+    private var recordingYieldStep = 0
+    private var recordingYieldMetadataIndex = 0
+    private var recordingYieldOverlayStep = 0
     private var backgroundStandbyMode = false
+    private var backgroundMotionDetectionEnabled = false
+    private var lastYieldMotionPollUptime: TimeInterval = 0
     private var standbyPollStep = 0
     private var hasEverReceivedTireSamples = false
     private var consecutiveEmptyTireReads = 0
@@ -347,6 +354,32 @@ public final class NinebotBLETelemetryClient {
                     self.sendNextPollIfIdleOnQueue()
                 }
             }
+        }
+    }
+
+    /// Recording is a separate consumer from instrumentation. Retain original
+    /// source samples even when an external controller owns the displayed speed.
+    public func setRideRecordingDemand(_ enabled: Bool) {
+        queue.async { [weak self] in
+            guard let self, self.rideRecordingDemand != enabled else { return }
+            self.rideRecordingDemand = enabled
+            self.recordingYieldStep = 0
+            self.recordingYieldMetadataIndex = 0
+            self.recordingYieldOverlayStep = 0
+            if self.externalControllerYieldMode {
+                self.emitLog(enabled ? "骑行记录保留原车速度、功率与行程，只读低频轮询" : "骑行记录结束，恢复控制器接管省电轮询")
+                if self.inFlight == nil { self.scheduleNextPollOnQueue() }
+            }
+        }
+    }
+
+    /// Interleave one existing read-only speed query with normal standby power
+    /// checks. Keep the standby cadence and never enable full polling until recording starts.
+    public func setBackgroundMotionDetectionEnabled(_ enabled: Bool) {
+        queue.async { [weak self] in
+            guard let self, self.backgroundMotionDetectionEnabled != enabled else { return }
+            self.backgroundMotionDetectionEnabled = enabled
+            self.lastYieldMotionPollUptime = 0
         }
     }
 
@@ -1606,7 +1639,11 @@ public final class NinebotBLETelemetryClient {
             if backgroundStandbyMode && !hasReadyTFT {
                 interval = max(timing.pollIntervalSec, timing.backgroundStandbyPollIntervalSec)
             } else if externalControllerYieldMode && !hasReadyTFT {
-                if gearPollingMode != .off && isFieldReadyOnQueue(.gear, now: now) {
+                if rideRecordingDemand {
+                    // Bound airtime: ~2 Hz (rather than ordinary high-rate polling),
+                    // with reserved original speed/power and metadata turns.
+                    interval = max(timing.pollIntervalSec, min(0.45, timing.externalControllerYieldPollIntervalSec))
+                } else if gearPollingMode != .off && isFieldReadyOnQueue(.gear, now: now) {
                     interval = yieldGearPollIntervalOnQueue(now: now)
                 } else {
                     interval = max(timing.pollIntervalSec, timing.externalControllerYieldPollIntervalSec)
@@ -2205,8 +2242,12 @@ public final class NinebotBLETelemetryClient {
             // on vehicle power-on still triggers within ~2s with minimal radio wakeups.
             // If DIS (0x01:0xB2) has not yet been confirmed on this scooter, alternate DIS & VCU
             // mainPower so models without 0x01:0xB2 hit VCU immediately instead of waiting for cooldown.
-            let step = standbyPollStep
+            let rawStep = standbyPollStep
             standbyPollStep &+= 1
+            if backgroundMotionDetectionEnabled && rawStep % 2 == 1 && isReady(.speed) {
+                return .speed
+            }
+            let step = backgroundMotionDetectionEnabled ? rawStep / 2 : rawStep
             let standbyOrder: [NinebotTelemetryField]
             if everSucceededFields.contains(.disStatus) {
                 standbyOrder = (step % 6 == 5)
@@ -2223,7 +2264,44 @@ public final class NinebotBLETelemetryClient {
             return nil
         }
 
+        if externalControllerYieldMode && rideRecordingDemand {
+            // Explicit fair rotation: speed, power, one slow register, one
+            // overlay (or another slow register). Cooldowns still apply.
+            let slot = recordingYieldStep % 4
+            recordingYieldStep &+= 1
+            if slot == 0 && isReady(.speed) { return .speed }
+            if slot == 1 && isReady(.power) { return .power }
+            if slot == 3 {
+                let overlayOrder: [NinebotTelemetryField] = recordingYieldOverlayStep % 2 == 0 ? [.gear, .nos] : [.nos, .gear]
+                recordingYieldOverlayStep &+= 1
+                for field in overlayOrder where isReady(field) {
+                    if field == .gear && gearPollingMode != .off { return field }
+                    if field == .nos && nitroPollingEnabled && (lastNosPollUptime == 0 || now - lastNosPollUptime >= (consecutiveZeroNosReads >= 6 && !loggedFactoryNosDetected ? 5 : 0.42)) {
+                        lastNosPollUptime = now
+                        return field
+                    }
+                }
+            }
+            for offset in 0..<lowFreqOrder.count {
+                let idx = (recordingYieldMetadataIndex + offset) % lowFreqOrder.count
+                let candidate = lowFreqOrder[idx]
+                if isReady(candidate) {
+                    recordingYieldMetadataIndex = (idx + 1) % lowFreqOrder.count
+                    return candidate
+                }
+            }
+            return [.speed, .power].first(where: isReady)
+        }
+
         if externalControllerYieldMode {
+            // Before recording, automatic motion detection still needs an actual
+            // original-vehicle speed observation. Reserve a slow query without
+            // increasing the idle yield radio cadence or using controller/GPS as trigger.
+            if backgroundMotionDetectionEnabled, isReady(.speed),
+               lastYieldMotionPollUptime == 0 || now - lastYieldMotionPollUptime >= 3 {
+                lastYieldMotionPollUptime = now
+                return .speed
+            }
             // Yield BLE radio airtime to the external motor controller: skip high-frequency
             // speed/power and controller-owned trip reads while fairly cycling essential vehicle
             // metadata (DIS lock/power, battery, voltage, factory TPMS, range, main power) alongside

@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -396,12 +397,17 @@ public final class FarDriverControllerDriver: ExternalControllerDriver {
         switch addr {
         case 0xE2:
             t.gear = Int((p[0] >> 2) & 0x03) + 1
+            t.rideFieldStamps["gear"] = now
             t.faultFlags = UInt16(p[2]) | (UInt16(p[3] & 0x7F) << 8)
+            t.rideFieldStamps["faultFlags"] = now
             t.brakeActive = (p[3] & 0x80) != 0
+            t.rideFieldStamps["brakeActive"] = now
             let rawRpm = Int(s16LE(p, 6))
             t.rawRpm = rawRpm
+            t.rideFieldStamps["rawRpm"] = now
             let (rpm, kmh) = Self.computeSpeed(rawRpm: rawRpm, config: config)
             t.motorRpm = rpm
+            t.rideFieldStamps["motorRpm"] = now
             t.speedKmh = kmh
             t.lastSpeedUpdatedAt = now
             t.lastSpeedUpdatedUptime = uptime
@@ -414,15 +420,18 @@ public final class FarDriverControllerDriver: ExternalControllerDriver {
             let amps = Double(s16LE(p, 4)) / 4.0
             if volts >= 15.0 && volts <= 135.0 {
                 t.packVoltageVolts = volts
+                t.rideFieldStamps["packVoltageVolts"] = now
                 telUpdated = true
             }
             if amps >= -350.0 && amps <= 650.0 {
                 t.lineCurrentAmps = amps
+                t.rideFieldStamps["lineCurrentAmps"] = now
                 telUpdated = true
             }
             if let v = t.packVoltageVolts, let a = t.lineCurrentAmps {
                 let watts = v * a
                 t.powerWatts = watts
+                t.rideFieldStamps["powerWatts"] = now
                 if watts > t.peakPowerWatts { t.peakPowerWatts = watts }
                 if watts < t.peakRegenWatts { t.peakRegenWatts = watts }
                 telUpdated = true
@@ -433,7 +442,9 @@ public final class FarDriverControllerDriver: ExternalControllerDriver {
             let rawA = (UInt32(p[4]) << 16) | (UInt32(p[5]) << 8) | UInt32(p[6])
             let rawC = (UInt32(p[7]) << 16) | (UInt32(p[8]) << 8) | UInt32(p[9])
             t.phaseACurrentAmps = 1.953125 * sqrt(Double(rawA))
+            t.rideFieldStamps["phaseACurrentAmps"] = now
             t.phaseCCurrentAmps = 1.953125 * sqrt(Double(rawC))
+            t.rideFieldStamps["phaseCCurrentAmps"] = now
             t.lastUpdatedAt = now
             telUpdated = true
 
@@ -441,6 +452,7 @@ public final class FarDriverControllerDriver: ExternalControllerDriver {
             let mos = Int(s16LE(p, 10))
             if mos >= -40 && mos <= 160 {
                 t.controllerTempC = mos
+                t.rideFieldStamps["controllerTempC"] = now
                 t.lastUpdatedAt = now
                 telUpdated = true
             }
@@ -449,14 +461,17 @@ public final class FarDriverControllerDriver: ExternalControllerDriver {
             let mTemp = Int(s16LE(p, 0))
             if mTemp >= -40 && mTemp <= 220 {
                 t.motorTempC = mTemp
+                t.rideFieldStamps["motorTempC"] = now
                 telUpdated = true
             }
             let soc = Int(p[3])
             if soc > 0 && soc <= 100 {
                 t.batteryPercent = soc
+                t.rideFieldStamps["batteryPercent"] = now
                 telUpdated = true
             } else if soc == 0 {
                 t.batteryPercent = nil
+                t.rideFieldStamps["batteryPercent"] = now
             }
             if telUpdated { t.lastUpdatedAt = now }
 
@@ -563,12 +578,17 @@ public final class FarDriverControllerDriver: ExternalControllerDriver {
         switch index {
         case 0:
             t.gear = Int(f[4] & 0x03) + 1
+            t.rideFieldStamps["gear"] = now
             t.faultFlags = UInt16(f[8]) | (UInt16(f[9] & 0x7F) << 8)
+            t.rideFieldStamps["faultFlags"] = now
             t.brakeActive = (f[9] & 0x80) != 0
+            t.rideFieldStamps["brakeActive"] = now
             let rawRpm = Int(s16BE(f, 6))
             t.rawRpm = rawRpm
+            t.rideFieldStamps["rawRpm"] = now
             let (rpm, kmh) = Self.computeSpeed(rawRpm: rawRpm, config: config)
             t.motorRpm = rpm
+            t.rideFieldStamps["motorRpm"] = now
             t.speedKmh = kmh
             t.lastSpeedUpdatedAt = now
             t.lastSpeedUpdatedUptime = uptime
@@ -581,15 +601,18 @@ public final class FarDriverControllerDriver: ExternalControllerDriver {
             let amps = Double(s16BE(f, 4)) / 4.0
             if volts >= 15.0 && volts <= 135.0 {
                 t.packVoltageVolts = volts
+                t.rideFieldStamps["packVoltageVolts"] = now
                 telUpdated = true
             }
             if amps >= -350.0 && amps <= 650.0 {
                 t.lineCurrentAmps = amps
+                t.rideFieldStamps["lineCurrentAmps"] = now
                 telUpdated = true
             }
             if let v = t.packVoltageVolts, let a = t.lineCurrentAmps {
                 let watts = v * a
                 t.powerWatts = watts
+                t.rideFieldStamps["powerWatts"] = now
                 if watts > t.peakPowerWatts { t.peakPowerWatts = watts }
                 if watts < t.peakRegenWatts { t.peakRegenWatts = watts }
                 telUpdated = true
@@ -600,7 +623,9 @@ public final class FarDriverControllerDriver: ExternalControllerDriver {
             let rawA = (UInt32(f[2]) << 16) | (UInt32(f[3]) << 8) | UInt32(f[4])
             let rawC = (UInt32(f[9]) << 16) | (UInt32(f[10]) << 8) | UInt32(f[11])
             t.phaseACurrentAmps = 1.953125 * sqrt(Double(rawA))
+            t.rideFieldStamps["phaseACurrentAmps"] = now
             t.phaseCCurrentAmps = 1.953125 * sqrt(Double(rawC))
+            t.rideFieldStamps["phaseCCurrentAmps"] = now
             t.lastUpdatedAt = now
             telUpdated = true
 
@@ -608,6 +633,7 @@ public final class FarDriverControllerDriver: ExternalControllerDriver {
             let mos = Int(Int8(bitPattern: f[4]))
             if mos >= -40 && mos <= 160 {
                 t.controllerTempC = mos
+                t.rideFieldStamps["controllerTempC"] = now
                 t.lastUpdatedAt = now
                 telUpdated = true
             }
@@ -624,16 +650,19 @@ public final class FarDriverControllerDriver: ExternalControllerDriver {
             let soc = Int(f[10])
             if soc > 0 && soc <= 100 {
                 t.batteryPercent = soc
+                t.rideFieldStamps["batteryPercent"] = now
                 t.lastUpdatedAt = now
                 telUpdated = true
             } else if soc == 0 {
                 t.batteryPercent = nil
+                t.rideFieldStamps["batteryPercent"] = now
             }
 
         case 13:
             let mTemp = Int(Int8(bitPattern: f[2]))
             if mTemp >= -40 && mTemp <= 220 {
                 t.motorTempC = mTemp
+                t.rideFieldStamps["motorTempC"] = now
                 t.lastUpdatedAt = now
                 telUpdated = true
             }

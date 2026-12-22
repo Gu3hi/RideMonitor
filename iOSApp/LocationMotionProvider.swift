@@ -1,3 +1,4 @@
+// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -72,6 +73,8 @@ final class LocationMotionProvider: NSObject, CLLocationManagerDelegate {
     private var hasLoggedMotionStart: Bool = false
 
     var onLog: ((String) -> Void)?
+    // Scalar only; coordinates never enter the ride archive.
+    var onRideLocation: ((Date, Double?, Double?, Double, Double?, Double) -> Void)?
 
     var imuFusionEnabled: Bool {
         get { lock.withLock { fusion.fusionEnabled } }
@@ -122,7 +125,7 @@ final class LocationMotionProvider: NSObject, CLLocationManagerDelegate {
 
     /// Enables or disables background GPS updates and iOS's blue background-location indicator.
     /// Should only be enabled while Ninebot dashboard projection is running.
-    func setBackgroundLocationEnabled(_ enabled: Bool) {
+    func setBackgroundLocationEnabled(_ enabled: Bool, requestAlways: Bool = true) {
         performOnMain {
             let changed = self.backgroundLocationEnabled != enabled
             self.backgroundLocationEnabled = enabled
@@ -132,7 +135,7 @@ final class LocationMotionProvider: NSObject, CLLocationManagerDelegate {
                 let status = self.locationManager.authorizationStatus
                 if status == .notDetermined {
                     self.locationManager.requestWhenInUseAuthorization()
-                } else if status == .authorizedWhenInUse {
+                } else if requestAlways && status == .authorizedWhenInUse {
                     self.locationManager.requestAlwaysAuthorization()
                 }
                 if status == .authorizedWhenInUse || status == .authorizedAlways {
@@ -142,7 +145,7 @@ final class LocationMotionProvider: NSObject, CLLocationManagerDelegate {
                     self.startMotionTrackingIfNeeded()
                 }
                 if changed {
-                    self.onLog?("已开启后台定位（投屏期间生效）")
+                    self.onLog?("已开启后台定位（投屏或骑行记录期间生效）")
                 }
             } else {
                 self.locationManager.allowsBackgroundLocationUpdates = false
@@ -428,6 +431,13 @@ final class LocationMotionProvider: NSObject, CLLocationManagerDelegate {
             }
         }
 
+        if validFix, fixAge <= 3 {
+            let distance = lock.withLock { tripDistanceMeters / 1000 }
+            onRideLocation?(loc.timestamp, loc.speed >= 0 ? loc.speed * 3.6 : nil,
+                            loc.verticalAccuracy >= 0 ? loc.altitude : nil, acc,
+                            loc.course >= 0 && loc.courseAccuracy >= 0 && loc.courseAccuracy <= 45 ? loc.course : nil,
+                            distance)
+        }
         if let diagLog {
             onLog?(diagLog)
         }
