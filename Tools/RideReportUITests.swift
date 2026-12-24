@@ -1,4 +1,4 @@
-// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
+// Modified 2026-12-22 and 2026-12-24 for RideMonitor, an unofficial derivative of NinebotDash.
 import XCTest
 
 /// Runs only in the isolated report QA app prepared by verify-ride-report-ui.py.
@@ -47,6 +47,32 @@ final class RideReportUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
     }
 
+    private func assertInstrumentTapTarget(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(app.buttons["home-fullscreen-instrument"].exists, file: file, line: line)
+        XCTAssertFalse(app.staticTexts["全屏仪表"].exists, file: file, line: line)
+        let preview = app.buttons["home-instrument-preview"]
+        XCTAssertTrue(preview.exists && preview.isHittable, file: file, line: line)
+    }
+
+    private func openAndExitInstrument(_ app: XCUIApplication) {
+        let plane = element(app, "home-instrument-plane")
+        // Tap within the visible canvas, not the footer or an AX-only action.
+        plane.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.40)).tap()
+        let exit = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "退出全屏")).firstMatch
+        if !exit.waitForExistence(timeout: 3) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(exit.waitForExistence(timeout: 5), "Tapping the projected preview must actually enter full screen.")
+        capture(app, "Instrument-direct-tap-fullscreen")
+        // The real controls auto-hide after 3.5 seconds. Wait for that
+        // cycle, reveal them again, then exit before the next timeout.
+        XCTAssertTrue(exit.waitForNonExistence(timeout: 7))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(exit.waitForExistence(timeout: 2))
+        exit.tap()
+        XCTAssertTrue(app.buttons["home-instrument-preview"].waitForExistence(timeout: 10))
+    }
+
     func testProtectionBoardOnlyOnHome() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: bundle)
@@ -54,13 +80,16 @@ final class RideReportUITests: XCTestCase {
         app.launch()
         let board = app.staticTexts["保护板"].firstMatch
         let meter = app.staticTexts["计量器"].firstMatch
-        let instrument = app.buttons.matching(NSPredicate(format: "label == %@", "进入手机全屏仪表")).firstMatch
+        let instrument = app.buttons["home-instrument-preview"]
         let scroll = app.scrollViews["home-dashboard-scroll"]
         XCTAssertTrue(board.waitForExistence(timeout: 10))
         XCTAssertTrue(instrument.exists && scroll.exists)
         let pinned = element(app, "home-pinned-instrument")
-        let startHeight = pinned.frame.height
-        let startY = pinned.frame.minY
+        let plane = element(app, "home-instrument-plane")
+        XCTAssertTrue(plane.exists)
+        let startHeight = plane.frame.height
+        let startY = plane.frame.minY
+        let startWidth = plane.frame.width
         let mos = byLabel(app, "MOS 温度")
         XCTAssertTrue(visible(mos, in: app), "Protection-board MOS must be visible on initial home screen")
         XCTAssertTrue(byLabel(app, "0.003").exists)
@@ -68,48 +97,68 @@ final class RideReportUITests: XCTestCase {
         XCTAssertFalse(element(app, "home-live-meter").exists)
         XCTAssertFalse(byLabel(app, "-51.20").exists)
         XCTAssertFalse(byLabel(app, "0.029").exists)
+        assertInstrumentTapTarget(app)
         capture(app, "Compact-home-light")
         let cells = app.buttons["home-protection-cells"]
         XCTAssertTrue(cells.waitForExistence(timeout: 5))
         cells.tap()
         XCTAssertTrue(byLabel(app, "单体 21").waitForExistence(timeout: 5))
         capture(app, "Compact-home-expanded-cells")
-        // A small, slow drag settles back to the starting state.
+        // Scroll a short distance and release: the instrument must stay at
+        // that exact partial height, with the same gap to the first card.
+        let boardStartY = board.frame.minY
         let smallStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.70))
         let smallEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
-        XCTContext.runActivity(named: "Slow partial drag, hold before release") { _ in
-            smallStart.press(forDuration: 0.05, thenDragTo: smallEnd,
-                             withVelocity: .slow, thenHoldForDuration: 2.0)
-        }
-        let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            abs(pinned.frame.height - startHeight) <= 4
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 4), .completed,
-                       "A short held drag settles to the expanded height after release.")
+        smallStart.press(forDuration: 0.05, thenDragTo: smallEnd,
+                         withVelocity: .slow, thenHoldForDuration: 0.6)
+        Thread.sleep(forTimeInterval: 0.5)
+        let partialHeight = plane.frame.height
+        let partialBoardY = board.frame.minY
+        XCTAssertLessThan(partialHeight, startHeight - 8)
+        XCTAssertGreaterThan(partialHeight, startHeight / 3 + 8)
+        XCTAssertEqual(startHeight - partialHeight, boardStartY - partialBoardY, accuracy: 5,
+                       "Instrument footer and first card must travel the same distance.")
+        XCTAssertEqual(plane.frame.minY, startY, accuracy: 4)
+        Thread.sleep(forTimeInterval: 0.7)
+        XCTAssertEqual(plane.frame.height, partialHeight, accuracy: 3,
+                       "A partial scroll must not snap to an endpoint on release.")
+        assertInstrumentTapTarget(app)
+        capture(app, "Home-instrument-partial-scroll")
         let upStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78))
         let upEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.49))
         upStart.press(forDuration: 0.05, thenDragTo: upEnd,
                       withVelocity: .slow, thenHoldForDuration: 0.2)
         let expand = app.buttons["home-expand-instrument"]
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
-        XCTAssertLessThan(pinned.frame.height, startHeight * 0.72, "The pinned instrument should be half-height.")
-        XCTAssertEqual(pinned.frame.minY, startY, accuracy: 4)
+        XCTAssertEqual(plane.frame.height / startHeight, 1.0 / 3.0, accuracy: 0.035,
+                       "The fully folded instrument must occupy one third of its original height.")
+        XCTAssertEqual(plane.frame.width, startWidth, accuracy: 4, "The bottom edge must retain full width.")
+        XCTAssertEqual(plane.frame.minY, startY, accuracy: 4)
         XCTAssertTrue(instrument.exists)
+        assertInstrumentTapTarget(app)
         capture(app, "Compact-home-pinned-after-scroll")
-        // Start in the visible list body, not under the pinned glass overlay.
-        let downStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
-        let downEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.76))
-        downStart.press(forDuration: 0.05, thenDragTo: downEnd,
-                        withVelocity: .slow, thenHoldForDuration: 0.2)
-        capture(app, "Home-after-downward-drag")
+        // Move deeper into the list, then reverse a little. The header
+        // must stay collapsed until the actual first card returns to it.
+        let deepStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.80))
+        let deepEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.40))
+        deepStart.press(forDuration: 0.05, thenDragTo: deepEnd,
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        smallEnd.press(forDuration: 0.05, thenDragTo: smallStart,
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertEqual(plane.frame.height, startHeight / 3, accuracy: 5,
+                       "A small downward drag deep in the list must not expand the instrument.")
+        capture(app, "Home-instrument-deep-reverse")
+        expand.tap()
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            abs(pinned.frame.height - startHeight) <= 4
+            abs(plane.frame.height - startHeight) <= 4 && abs(board.frame.minY - boardStartY) <= 5
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 4), .completed,
-                       "A downward swipe restores the full instrument.")
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 6), .completed,
+                       "The expand button returns the list and instrument to the top together.")
         XCTAssertEqual(pinned.value as? String, "完整")
         XCTAssertFalse(expand.exists && expand.isHittable, "The compact-only action is not reachable when expanded.")
+        assertInstrumentTapTarget(app)
         capture(app, "Home-instrument-restored")
+        openAndExitInstrument(app)
     }
 
     func testCompactDashboardDarkMode() {
@@ -117,17 +166,20 @@ final class RideReportUITests: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-rideDualBatteryQA", "-rm_auto_connect_saved_devices", "NO", "-nd_panel_appearance", "dark"]
         app.launch()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "进入手机全屏仪表")).firstMatch.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["home-instrument-preview"].waitForExistence(timeout: 12))
         XCTAssertTrue(visible(byLabel(app, "MOS 温度"), in: app))
         XCTAssertFalse(app.staticTexts["计量器"].exists)
         XCTAssertFalse(byLabel(app, "-51.20").exists)
+        assertInstrumentTapTarget(app)
         capture(app, "Compact-home-dark")
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.78))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.49))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         XCTAssertTrue(app.buttons["home-expand-instrument"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["home-floating-settings"].isHittable)
+        assertInstrumentTapTarget(app)
         capture(app, "Compact-home-dark-scrolled")
+        openAndExitInstrument(app)
     }
 
     func testCompactThemeGlassApply() {

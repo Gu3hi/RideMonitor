@@ -1,4 +1,4 @@
-// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
+// Modified 2026-12-22 and 2026-12-24 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -2267,6 +2267,10 @@ final class DashboardController: ObservableObject {
         didSet {
             UserDefaults.standard.set(autoConnectSavedDevices, forKey: "rm_auto_connect_saved_devices")
             updateProximityScan()
+            if autoConnectSavedDevices && !oldValue {
+                proximityManualPause = false
+                Task { @MainActor [weak self] in self?.resumeForegroundAutoConnection() }
+            }
         }
     }
     @Published private(set) var proximityProfile: VehicleProximityProfile? = {
@@ -2341,9 +2345,38 @@ final class DashboardController: ObservableObject {
         updateProximityScan()
     }
 
+    // Opening the app is an explicit foreground intent. Do not make a known,
+    // already authenticated vehicle wait for three fluctuating RSSI readings.
+    // The calibrated proximity gate remains in force for background discovery.
+    private func resumeForegroundAutoConnection() {
+        guard autoConnectSavedDevices, !isDemoMode, !isBLEPairingActive,
+              !isInBackgroundState else {
+            updateProximityScan()
+            return
+        }
+        if case .keyInvalid = bleState {
+            updateProximityScan()
+            connectSavedBatteryDevices()
+            return
+        }
+        if VehicleForegroundAutoLinkPolicy.shouldConnect(
+            enabled: autoConnectSavedDevices, foreground: !isInBackgroundState,
+            demo: isDemoMode, pairing: isBLEPairingActive,
+            manuallyPaused: proximityManualPause, hasCredentials: hasValidBLECredentials,
+            activeOrRequested: isBLEActive || bleClient.isConnectionRequested) {
+            let profile = matchingProximityProfile
+            proximityProbeStatus = "前台自动连接已配对车辆"
+            appendLog("打开 App：直接恢复已配对车辆连接", category: "BLE")
+            connectBLE(disableDemoImmediately: false, onlyVehicle: profile)
+        } else {
+            updateProximityScan()
+            connectSavedBatteryDevices()
+        }
+    }
+
     private func updateProximityScan() {
         guard autoConnectSavedDevices, !isDemoMode, !isBLEPairingActive,
-              !isBLEActive, !proximityManualPause,
+              !isBLEActive, !bleClient.isConnectionRequested, !proximityManualPause,
               let profile = matchingProximityProfile else {
             bleTransport.configureProximityScan(deviceID: nil)
             proximityGate.reset()
@@ -2377,7 +2410,7 @@ final class DashboardController: ObservableObject {
             return
         }
         guard autoConnectSavedDevices, !isDemoMode, !isBLEPairingActive,
-              !isBLEActive, !proximityManualPause, let profile = matchingProximityProfile else { return }
+              !isBLEActive, !bleClient.isConnectionRequested, !proximityManualPause, let profile = matchingProximityProfile else { return }
         if case .keyInvalid = bleState { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard id.caseInsensitiveCompare(profile.peripheralID) == .orderedSame,
@@ -2391,7 +2424,6 @@ final class DashboardController: ObservableObject {
                                     backgroundCoalesced: isInBackgroundState) else { return }
         proximityLastAttempt = now
         proximityProbeStatus = "信号达到校准条件，正在连接"
-        bleTransport.prepareProximityPromotion(deviceID: profile.peripheralID)
         beginAutoLinkWindow()
         appendLog("已检测到校准车辆靠近，自动连接车辆与电池保护板", category: "BLE")
         connectBLE(disableDemoImmediately: false, onlyVehicle: profile)
@@ -2881,11 +2913,7 @@ final class DashboardController: ObservableObject {
             prepareRideNotifications()
             Task { @MainActor [weak self] in
                 guard let self, self.autoConnectSavedDevices, !self.isDemoMode else { return }
-                if self.matchingProximityProfile != nil {
-                    self.updateProximityScan()
-                } else if self.hasValidBLECredentials && !self.isBLEActive && !self.isBLEPairingActive {
-                    self.connectBLE(disableDemoImmediately: false)
-                } else { self.connectSavedBatteryDevices() }
+                self.resumeForegroundAutoConnection()
             }
         }
     }
@@ -3175,11 +3203,9 @@ final class DashboardController: ObservableObject {
             appendLog("尚未配置有效的车辆 SN / 离线蓝牙凭证，请先完成一键配对或导入凭证", category: "BLE")
             return
         }
-        if onlyVehicle == nil {
-            if let id = candidates.first?.credentials.preferredPeripheralID {
-                bleTransport.prepareProximityPromotion(deviceID: id)
-            } else { bleTransport.configureProximityScan(deviceID: nil) }
-        }
+        if let id = onlyVehicle?.peripheralID ?? candidates.first?.credentials.preferredPeripheralID {
+            bleTransport.prepareProximityPromotion(deviceID: id)
+        } else { bleTransport.configureProximityScan(deviceID: nil) }
         proximityGate.reset()
         if isBLEPairingActive {
             blePairingClient.cancelPairing()
@@ -4117,12 +4143,12 @@ final class DashboardController: ObservableObject {
         isInBackgroundState = false
         endProximityBackgroundWindow()
         prepareRideNotifications()
-        updateProximityScan()
         finishMonitorRefresh(monitorRequest, success: false)
         rideRecorder.expire()
         pipeline.update(appForeground: true)
         sensorProvider.resumeFromBackgroundIfNeeded()
         syncBackgroundPowerState()
+        resumeForegroundAutoConnection()
         if wasBackground && isStreamingToNinebot {
             appendLog("应用回到前台（投屏运行中）", category: "SYS")
             if keepAliveEnabled && !keepAlive.isRunning {

@@ -1,4 +1,4 @@
-// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
+// Modified 2026-12-22 and 2026-12-24 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -530,6 +530,15 @@ public struct VehicleProximityProfile: Codable, Equatable, Sendable {
         credentials.sn.caseInsensitiveCompare(vehicleSN) == .orderedSame &&
         (credentials.preferredPeripheralID == nil ||
          credentials.preferredPeripheralID?.caseInsensitiveCompare(peripheralID) == .orderedSame)
+    }
+}
+
+/// Foreground recovery is deliberately independent of the calibrated RSSI gate.
+public enum VehicleForegroundAutoLinkPolicy {
+    public static func shouldConnect(enabled: Bool, foreground: Bool, demo: Bool,
+                                     pairing: Bool, manuallyPaused: Bool, hasCredentials: Bool,
+                                     activeOrRequested: Bool) -> Bool {
+        enabled && foreground && !demo && !pairing && !manuallyPaused && hasCredentials && !activeOrRequested
     }
 }
 

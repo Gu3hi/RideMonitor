@@ -1,4 +1,4 @@
-// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
+// Modified 2026-12-22 and 2026-12-24 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -152,6 +152,7 @@ struct ContentView: View {
     @StateObject private var controller = DashboardController()
     @AppStorage("nd_panel_appearance") private var panelAppearance = PanelAppearance.system
     @State private var primaryTab: HomePrimaryTab = .dashboard
+    @State private var homeScrollOffset: CGFloat = 0
     @State private var hasVisitedThemesTab = false
     @Namespace private var primaryTabNamespace
     @State private var showSettings = false
@@ -381,119 +382,137 @@ struct ContentView: View {
 
     private var dashboardPage: some View {
         GeometryReader { viewport in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    HomeBatteryTelemetry(dashboard: controller) { showBatterySettings = true }
-                    streamAlerts
-                    if controller.isUpdateAvailable && !controller.updateBannerDismissed,
-                       let release = controller.latestReleaseInfo {
-                        updateNotificationBanner(release: release)
-                    }
-                    if !controller.availableHotThemeUpdates.isEmpty && !controller.hotThemeUpdateBannerDismissed {
-                        hotThemeUpdateBanner
-                    }
-                    streamConnectionDetails
-
-                    let favDescriptors = controller.allThemeDescriptors.filter { controller.isFavorite(id: $0.id) }
-                    if !favDescriptors.isEmpty {
-                        FavoriteThemeStrip(
-                            selectedId: controller.activeThemeDescriptor.id,
-                            favorites: favDescriptors,
-                            onSelect: { controller.selectThemeSelection($0.selection) },
-                            onOpenGallery: { switchPrimaryTab(.themes) }
-                        )
-                    }
-
-                    liveTelemetrySection
-
-                    SectionHeader(title: "车辆与导航")
-                    GroupCard {
-                        navigationRow
-                        if controller.dashboardModel.brand != .zeeho {
-                            RowDivider()
-                            bleRow
+            let instrumentWidth = max(1, viewport.size.width - 40)
+            let previewWidth = min(instrumentWidth,
+                                   max(64, viewport.size.height * 0.28) * previewAspectRatio)
+            // Reserve the expanded header once inside the scroll content.
+            // The overlay then shrinks without changing UIScrollView insets.
+            let planeHeight = previewWidth / previewAspectRatio + 46 + 12
+            let expandedInstrumentInset = planeHeight + 2 + 7
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HomeBatteryTelemetry(dashboard: controller) { showBatterySettings = true }
+                        streamAlerts
+                        if controller.isUpdateAvailable && !controller.updateBannerDismissed,
+                           let release = controller.latestReleaseInfo {
+                            updateNotificationBanner(release: release)
                         }
-                        if controller.externalControllerConfig.enabled {
-                            RowDivider()
-                            externalControllerRow
+                        if !controller.availableHotThemeUpdates.isEmpty && !controller.hotThemeUpdateBannerDismissed {
+                            hotThemeUpdateBanner
                         }
-                        RowDivider()
-                        batteryRow
-                        RowDivider()
-                        DeviceMonitorEntry(dashboard: controller, monitor: controller.deviceMonitoring) {
-                            showDeviceMonitoring = true
-                        }
-                    }
+                        streamConnectionDetails
 
-                    SectionHeader(title: "工具")
-                    GroupCard {
-                        SwitchRow(
-                            title: "模拟骑行（驱动投屏）",
-                            subtitle: controller.isDemoMode
-                                ? "正在用模拟数据驱动实车投屏，上车前请关闭"
-                                : "无车桌面测试投屏时开启；挑表盘可在顶部「主题」页试看",
-                            icon: "gauge.with.dots.needle.67percent",
-                            tint: DS.purple,
-                            accent: DS.purple,
-                            isOn: $controller.isDemoMode
-                        )
-                        if controller.isDemoMode {
-                            RowDivider()
-                            SwitchRow(
-                                title: "模拟胎压胎温",
-                                subtitle: "预览仪表优先显示的 F / R 前后轮胎压与胎温组件",
-                                icon: "tirepressure",
-                                tint: DS.accent,
-                                accent: DS.accent,
-                                isOn: $controller.demoTirePressureEnabled
+                        let favDescriptors = controller.allThemeDescriptors.filter { controller.isFavorite(id: $0.id) }
+                        if !favDescriptors.isEmpty {
+                            FavoriteThemeStrip(
+                                selectedId: controller.activeThemeDescriptor.id,
+                                favorites: favDescriptors,
+                                onSelect: { controller.selectThemeSelection($0.selection) },
+                                onOpenGallery: { switchPrimaryTab(.themes) }
                             )
+                        }
+
+                        liveTelemetrySection
+
+                        SectionHeader(title: "车辆与导航")
+                        GroupCard {
+                            navigationRow
+                            if controller.dashboardModel.brand != .zeeho {
+                                RowDivider()
+                                bleRow
+                            }
+                            if controller.externalControllerConfig.enabled {
+                                RowDivider()
+                                externalControllerRow
+                            }
                             RowDivider()
+                            batteryRow
+                            RowDivider()
+                            DeviceMonitorEntry(dashboard: controller, monitor: controller.deviceMonitoring) {
+                                showDeviceMonitoring = true
+                            }
+                        }
+
+                        SectionHeader(title: "工具")
+                        GroupCard {
                             SwitchRow(
-                                title: "氮气加速穿梭特效",
-                                subtitle: "加速波段自动演示全屏紫色流光穿梭与双侧爆闪灯带",
-                                icon: "bolt.horizontal.fill",
+                                title: "模拟骑行（驱动投屏）",
+                                subtitle: controller.isDemoMode
+                                    ? "正在用模拟数据驱动实车投屏，上车前请关闭"
+                                    : "无车桌面测试投屏时开启；挑表盘可在顶部「主题」页试看",
+                                icon: "gauge.with.dots.needle.67percent",
                                 tint: DS.purple,
                                 accent: DS.purple,
-                                isOn: $controller.nitroEnabled
+                                isOn: $controller.isDemoMode
                             )
+                            if controller.isDemoMode {
+                                RowDivider()
+                                SwitchRow(
+                                    title: "模拟胎压胎温",
+                                    subtitle: "预览仪表优先显示的 F / R 前后轮胎压与胎温组件",
+                                    icon: "tirepressure",
+                                    tint: DS.accent,
+                                    accent: DS.accent,
+                                    isOn: $controller.demoTirePressureEnabled
+                                )
+                                RowDivider()
+                                SwitchRow(
+                                    title: "氮气加速穿梭特效",
+                                    subtitle: "加速波段自动演示全屏紫色流光穿梭与双侧爆闪灯带",
+                                    icon: "bolt.horizontal.fill",
+                                    tint: DS.purple,
+                                    accent: DS.purple,
+                                    isOn: $controller.nitroEnabled
+                                )
+                            }
+                            RowDivider()
+                            ListRow(
+                                title: "清零 App 行程统计",
+                                subtitle: "重置本机行程里程、极速与功率峰值",
+                                icon: "arrow.counterclockwise",
+                                tint: DS.amber,
+                                action: { confirmResetTrip = true }
+                            )
+                            RowDivider()
+                            logsRows
                         }
-                        RowDivider()
-                        ListRow(
-                            title: "清零 App 行程统计",
-                            subtitle: "重置本机行程里程、极速与功率峰值",
-                            icon: "arrow.counterclockwise",
-                            tint: DS.amber,
-                            action: { confirmResetTrip = true }
-                        )
-                        RowDivider()
-                        logsRows
-                    }
 
-                    Text("骑行监测 v\(controller.currentAppShortVersion) · NinebotDash 非官方衍生版")
-                        .font(.caption)
-                        .foregroundStyle(DS.textTertiary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 8)
-                        .padding(.bottom, 4)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .padding(.bottom, 12)
-            }
-            .scrollIndicators(.hidden)
-            .accessibilityIdentifier("home-dashboard-scroll")
-            .modifier(HomeInstrumentCollapse { progress, expand in
-                heroCard(availableWidth: max(1, viewport.size.width - 40),
-                         previewWidth: min(max(1, viewport.size.width - 40),
-                                           max(64, viewport.size.height * 0.28) * previewAspectRatio),
-                         progress: progress,
-                         expand: expand)
-            })
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                RideHomeQuickActions(recorder: controller.rideRecorder, dashboard: controller)
+                        Text("骑行监测 v\(controller.currentAppShortVersion) · NinebotDash 非官方衍生版")
+                            .font(.caption)
+                            .foregroundStyle(DS.textTertiary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 8)
+                            .padding(.bottom, 4)
+                    }
                     .padding(.horizontal, 16)
-                    .padding(.top, 5)
-                    .padding(.bottom, 0)
+                    .padding(.top, 4 + expandedInstrumentInset)
+                    .padding(.bottom, 12)
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        // Compare the first card's fixed reservation against
+                        // the stationary outer viewport, not the moving content.
+                        min(planeHeight * 2 / 3, max(0,
+                            viewport.frame(in: .global).minY - proxy.frame(in: .global).minY))
+                    } action: { value in
+                        var transaction = Transaction(animation: nil)
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { homeScrollOffset = value }
+                    }
+                    .id("home-dashboard-top")
+                }
+                .scrollIndicators(.hidden)
+                .accessibilityIdentifier("home-dashboard-scroll")
+                .modifier(HomeInstrumentCollapse(progress: min(1, homeScrollOffset / max(1, planeHeight * 2 / 3)),
+                    scrollToTop: { scrollProxy.scrollTo("home-dashboard-top", anchor: .top) }) { progress, expand in
+                    heroCard(availableWidth: instrumentWidth, previewWidth: previewWidth,
+                             progress: progress, expand: expand)
+                })
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    RideHomeQuickActions(recorder: controller.rideRecorder, dashboard: controller)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 5)
+                        .padding(.bottom, 0)
+                }
             }
         }
         .background(DS.bg.ignoresSafeArea())
@@ -627,148 +646,127 @@ struct ContentView: View {
         CGFloat(controller.dashboardModel.width) / CGFloat(max(1, controller.dashboardModel.height))
     }
 
-    /// One persistent canvas and one glass surface: all geometry follows the
-    /// same progress; no conditional layout swap or second live renderer.
+    /// A rigid plane hinged along its lower edge. The upper corners retreat
+    /// symmetrically into depth, and the projected plane remains pinned to
+    /// the top of the scrolling viewport. The underlying canvas is unchanged.
     private func heroCard(availableWidth: CGFloat, previewWidth: CGFloat,
                           progress: CGFloat, expand: @escaping () -> Void) -> some View {
-        let p = min(1, max(0, progress))
-        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * p }
-        func ramp(_ start: CGFloat, _ end: CGFloat) -> CGFloat {
-            let t = min(1, max(0, (p - start) / (end - start)))
-            return t * t * (3 - 2 * t)
-        }
-        let compactWidth = min(previewWidth * 0.54, availableWidth * 0.52)
-        let width = mix(previewWidth, compactWidth)
-        let expandedPreviewHeight = previewWidth / previewAspectRatio
-        let compactPreviewHeight = compactWidth / previewAspectRatio
-        let compactHeight = max(120, compactPreviewHeight)
-        let expandedHeight = expandedPreviewHeight + 46
-        let height = mix(expandedHeight, compactHeight)
-        let previewX = mix(availableWidth / 2, compactWidth / 2)
-        let previewY = mix(expandedPreviewHeight / 2, compactHeight / 2)
-        let rightWidth = max(1, availableWidth - compactWidth - 10)
-        let rightX = compactWidth + 10 + rightWidth / 2
-        let statusFade = 1 - ramp(0.10, 0.38) + ramp(0.67, 0.93)
-        let badgeFade = 1 - ramp(0.05, 0.36)
-        let expandFade = ramp(0.66, 0.95)
-        let themeFade = 1 - ramp(0.08, 0.35)
-        let buttonWidth = min(108, rightWidth)
-        let controlsY = compactHeight / 2
-        let detach = ramp(0.60, 1)
-        let attachedButtonX = previewX + width / 2 - buttonWidth / 2 - 6
-        let attachedButtonY = previewY + width / previewAspectRatio / 2 - 26
+        let raw = min(1, max(0, progress))
+        let previewHeight = previewWidth / previewAspectRatio
+        let planeWidth = availableWidth + 12
+        let planeHeight = previewHeight + 46 + 12
+        let fold = HomeInstrumentFold(width: planeWidth, height: planeHeight, progress: raw)
+        let footerY = 6 + previewHeight + 23
+        let footerScale = fold.scale(at: footerY)
+        let footerPoint = fold.project(x: planeWidth / 2, y: footerY)
+        let footerWidth = max(1, (availableWidth - 12) * footerScale)
+        let expandFade = min(1, max(0, (raw - 0.65) / 0.25))
+
         return ZStack(alignment: .topLeading) {
-            ZStack {
-                LiveDashboardPreviewCanvas(store: controller.previewStore, aspectRatio: previewAspectRatio)
-                    .contentShape(Rectangle())
-                    .onTapGesture { showPhoneFullScreenDashboard = true }
-                VStack {
-                    HStack(spacing: 6) {
-                        if controller.isStreamingToNinebot {
-                            OverlayBadge(text: "投屏中", dotColor: streamStatusColor)
-                        }
-                        OverlayBadge(text: controller.dashboardModel.shortBadge)
-                        Spacer()
-                        OverlayBadge(text: sourceBadgeTitle, dotColor: sourceBadgeColor)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(8)
-                .opacity(badgeFade)
-                .allowsHitTesting(false)
-                .accessibilityHidden(p > 0.35)
+            // The projected surface has no live glass highlight or shadow.
+            // The stationary progressive background supplies the glass blur.
+            HomeInstrumentPlane(fold: fold) {
+                HomeInstrumentSurface(
+                    store: controller.previewStore,
+                    aspectRatio: previewAspectRatio,
+                    previewWidth: previewWidth, previewHeight: previewHeight,
+                    planeWidth: planeWidth, planeHeight: planeHeight,
+                    streamingColor: controller.isStreamingToNinebot ? streamStatusColor : nil,
+                    modelBadge: controller.dashboardModel.shortBadge,
+                    sourceBadge: sourceBadgeTitle, sourceColor: sourceBadgeColor
+                )
             }
-            .environment(\.colorScheme, .dark)
-            .frame(width: width, height: width / previewAspectRatio)
-            .position(x: previewX, y: previewY)
+            .frame(width: planeWidth, height: fold.projectedHeight)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("home-instrument-plane")
 
-            HStack(spacing: 6) {
-                StatusDot(color: streamStatusColor, size: 7)
-                Text(streamStatusTitle)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DS.textPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                Spacer(minLength: 0)
+            // The projected instrument is its own full-screen entry point.
+            // Use its actual visible quadrilateral for hit testing, outside
+            // the native 3D layer, so the folded state works identically.
+            let previewTarget = Path { path in
+                let left = (planeWidth - previewWidth) / 2
+                let right = left + previewWidth
+                let top: CGFloat = 6
+                let bottom = top + previewHeight
+                path.move(to: fold.project(x: left, y: top))
+                path.addLine(to: fold.project(x: right, y: top))
+                path.addLine(to: fold.project(x: right, y: bottom))
+                path.addLine(to: fold.project(x: left, y: bottom))
+                path.closeSubpath()
             }
-            .frame(width: rightWidth, height: 32)
-            .position(x: mix(rightWidth / 2 + 7, rightX),
-                      y: mix(expandedPreviewHeight + 23, controlsY - 44))
-            .opacity(statusFade)
-            .accessibilityLabel(streamStatusTitle + "，" + streamStatusDetail)
-            .accessibilityHidden(statusFade < 0.5)
-
-            Button { switchPrimaryTab(.themes) } label: {
-                HStack(spacing: 4) {
-                    Text(controller.activeThemeDescriptor.displayName)
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
-                }
-                .foregroundStyle(DS.accentText)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
-                .contentShape(Rectangle())
+            Button { showPhoneFullScreenDashboard = true } label: {
+                previewTarget
+                    .fill(Color.clear)
+                    .contentShape(previewTarget)
             }
             .buttonStyle(.plain)
-            .frame(width: max(1, availableWidth - rightWidth - 20))
-            .position(x: availableWidth - max(1, availableWidth - rightWidth - 20) / 2 - 7,
-                      y: mix(expandedPreviewHeight + 23, controlsY))
-            .opacity(themeFade)
-            .allowsHitTesting(p < 0.15)
-            .accessibilityLabel("当前主题：\(controller.activeThemeDescriptor.displayName)，点击前往主题页")
-            .accessibilityHidden(p >= 0.15)
+            .frame(width: planeWidth, height: fold.projectedHeight)
+            .accessibilityLabel("仪表画面")
+            .accessibilityHint("轻点进入全屏")
+            .accessibilityIdentifier("home-instrument-preview")
 
-            if p > 0.65 {
-                Button(action: expand) {
-                    HStack(spacing: 4) {
+            // The footer is only status, fold control and theme.
+            HStack(spacing: 4) {
+                instrumentStatusLabel
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .allowsHitTesting(false)
+
+                if raw > 0.65 {
+                    Button(action: expand) {
                         Image(systemName: "chevron.down")
-                        Text("展开仪表")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DS.accentText)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
-                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .opacity(expandFade)
+                    .allowsHitTesting(raw >= 0.9)
+                    .accessibilityIdentifier("home-expand-instrument")
+                    .accessibilityLabel("展开仪表")
+                    .accessibilityHidden(raw < 0.9)
+                } else {
+                    Color.clear
+                        .frame(width: 44, height: 44)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+
+                Button { switchPrimaryTab(.themes) } label: {
+                    HStack(spacing: 4) {
+                        Text(controller.activeThemeDescriptor.displayName)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                    }
                     .foregroundStyle(DS.accentText)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .frame(width: rightWidth)
-                .position(x: rightX, y: controlsY - 10)
-                .opacity(expandFade)
-                .allowsHitTesting(p >= 0.9)
-                .accessibilityIdentifier("home-expand-instrument")
-                .accessibilityHidden(p < 0.9)
-                .transition(.opacity)
+                .accessibilityLabel("当前主题：\(controller.activeThemeDescriptor.displayName)，点击前往主题页")
             }
-
-            fullScreenInstrumentButton(compact: false)
-                .frame(width: buttonWidth, height: 44)
-                .position(x: attachedButtonX + (availableWidth - buttonWidth / 2 - 4 - attachedButtonX) * detach,
-                          y: attachedButtonY + (controlsY + 34 - attachedButtonY) * detach)
+            .frame(width: footerWidth, height: 44)
+            .position(footerPoint)
         }
-        .frame(width: availableWidth, height: height)
-        .padding(6)
-        .homeFloatingGlass(in: RoundedRectangle(cornerRadius: DS.cardRadius, style: .continuous), interactive: false)
+        .frame(width: planeWidth, height: fold.projectedHeight, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home-pinned-instrument")
-        .accessibilityValue(p >= 0.99 ? "半收起" : p <= 0.01 ? "完整" : "过渡中")
+        .accessibilityValue(raw >= 0.99 ? "半收起" : raw <= 0.01 ? "完整" : "过渡中")
     }
 
-    private func fullScreenInstrumentButton(compact: Bool) -> some View {
-        Button { showPhoneFullScreenDashboard = true } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.caption2.weight(.bold))
-                Text("全屏仪表")
-                    .font(.caption2.weight(.semibold))
-            }
-            .foregroundStyle(compact ? DS.accentText : .white.opacity(0.95))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(compact ? DS.accent.opacity(0.09) : .black.opacity(0.62), in: Capsule())
-            .frame(minWidth: 44, minHeight: 44, alignment: .bottomTrailing)
-            .contentShape(Rectangle())
+    private var instrumentStatusLabel: some View {
+        HStack(spacing: 6) {
+            StatusDot(color: streamStatusColor, size: 7)
+            Text(streamStatusTitle)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("进入手机全屏仪表")
+        .accessibilityLabel(streamStatusTitle + "，" + streamStatusDetail)
     }
 
     private var streamConnectionDetails: some View {
@@ -1910,78 +1908,191 @@ private struct FavoriteThemeStrip: View {
     }
 }
 
-/// The finger displacement is independent of the changing scroll inset,
-/// avoiding the positive feedback that an offset observer can introduce.
+/// Perspective projection around the full-width bottom edge. Translate the
+/// projected plane back to the top of the viewport; the lower edge retains
+/// its width and the upper edge recedes. Solve the end angle so the total
+/// projected height is exactly one third, independent of display aspect.
+private struct HomeInstrumentFold {
+    let width: CGFloat
+    let height: CGFloat
+    let progress: CGFloat
+
+    var distance: CGFloat { max(1, width * 1.65) }
+
+    var angle: CGFloat {
+        let ratio = height / distance
+        // Solve for the actual projected height, not a linear angle.
+        // This makes each point of content travel remove exactly one
+        // point from the visible instrument until the one-third limit.
+        let visibleFraction = 1 - min(1, max(0, progress)) * 2 / 3
+        let depth = visibleFraction * ratio
+        return max(0, acos(visibleFraction / hypot(1, depth)) - atan(depth))
+    }
+    private var depthPerPoint: CGFloat { sin(angle) / distance }
+    private var vertical: CGFloat { cos(angle) }
+
+    func scale(at y: CGFloat) -> CGFloat { 1 / (1 + depthPerPoint * (height - y)) }
+
+    var projectedHeight: CGFloat { height * vertical * scale(at: 0) }
+
+    func project(x: CGFloat, y: CGFloat) -> CGPoint {
+        let s = scale(at: y)
+        return CGPoint(x: width / 2 + (x - width / 2) * s,
+                       y: projectedHeight - (height - y) * vertical * s)
+    }
+}
+
+/// A stable transmissive tint, rather than a live Liquid Glass effect inside
+/// the transformed hosting layer. Backdrop refraction and specular shadows
+/// otherwise re-composite against the scrolling content on every fold frame.
+private struct HomeInstrumentSurface: View, Equatable {
+    let store: DashboardPreviewStore
+    let aspectRatio: CGFloat
+    let previewWidth: CGFloat
+    let previewHeight: CGFloat
+    let planeWidth: CGFloat
+    let planeHeight: CGFloat
+    let streamingColor: Color?
+    let modelBadge: String
+    let sourceBadge: String
+    let sourceColor: Color
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.store === rhs.store &&
+        lhs.aspectRatio == rhs.aspectRatio &&
+        lhs.previewWidth == rhs.previewWidth && lhs.previewHeight == rhs.previewHeight &&
+        lhs.planeWidth == rhs.planeWidth && lhs.planeHeight == rhs.planeHeight &&
+        lhs.streamingColor == rhs.streamingColor &&
+        lhs.modelBadge == rhs.modelBadge && lhs.sourceBadge == rhs.sourceBadge &&
+        lhs.sourceColor == rhs.sourceColor
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ZStack {
+                LiveDashboardPreviewCanvas(store: store, aspectRatio: aspectRatio)
+                VStack {
+                    HStack(spacing: 6) {
+                        if let streamingColor {
+                            OverlayBadge(text: "投屏中", dotColor: streamingColor)
+                        }
+                        OverlayBadge(text: modelBadge)
+                        Spacer()
+                        OverlayBadge(text: sourceBadge, dotColor: sourceColor)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(8)
+                .allowsHitTesting(false)
+            }
+            .environment(\.colorScheme, .dark)
+            .frame(width: previewWidth, height: previewHeight)
+            .position(x: planeWidth / 2, y: 6 + previewHeight / 2)
+        }
+        .frame(width: planeWidth, height: planeHeight)
+        .background(DS.surface.opacity(0.88),
+                    in: RoundedRectangle(cornerRadius: DS.cardRadius, style: .continuous))
+    }
+}
+
+/// One native layer, with an explicit bottom-center hinge. Its position is
+/// the projected height, so the reduced card remains pinned to the top.
+private struct HomeInstrumentPlane<Surface: View & Equatable>: UIViewControllerRepresentable {
+    let fold: HomeInstrumentFold
+    @ViewBuilder let surface: () -> Surface
+
+    final class Controller: UIViewController {
+        let host: UIHostingController<Surface>
+        var fold: HomeInstrumentFold
+
+        init(surface: Surface, fold: HomeInstrumentFold) {
+            self.host = UIHostingController(rootView: surface)
+            self.fold = fold
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            view.clipsToBounds = false
+            if #available(iOS 16.4, *) { host.safeAreaRegions = [] }
+            addChild(host)
+            host.view.backgroundColor = .clear
+            host.view.layer.anchorPoint = CGPoint(x: 0.5, y: 1)
+            host.view.layer.shadowOpacity = 0
+            host.view.layer.allowsEdgeAntialiasing = true
+            host.view.layer.isDoubleSided = false
+            view.addSubview(host.view)
+            host.didMove(toParent: self)
+            updatePlane()
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            updatePlane()
+        }
+
+        func updatePlane() {
+            guard isViewLoaded else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let bounds = CGRect(x: 0, y: 0, width: fold.width, height: fold.height)
+            if host.view.bounds != bounds { host.view.bounds = bounds }
+            host.view.layer.position = CGPoint(x: fold.width / 2, y: fold.projectedHeight)
+            var transform = CATransform3DIdentity
+            transform.m34 = -1 / fold.distance
+            host.view.layer.transform = CATransform3DRotate(transform, fold.angle, 1, 0, 0)
+            CATransaction.commit()
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller {
+        Controller(surface: surface(), fold: fold)
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        let nextSurface = surface()
+        // Scroll-only updates change the native transform; the live preview
+        // keeps its own observation and never remounts for a geometry change.
+        if controller.host.rootView != nextSurface {
+            controller.host.rootView = nextSurface
+        }
+        controller.fold = fold
+        controller.updatePlane()
+    }
+}
+
+/// The list is the single source of truth: dragging, momentum, accessibility
+/// scrolling and programmatic return to top all move the instrument together.
 private struct HomeInstrumentCollapse<Header: View>: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @GestureState private var dragActive = false
-    @State private var progress: CGFloat = 0
-    @State private var gestureProgress: CGFloat = 0
-    @State private var lastTranslation: CGFloat?
-    @State private var settlingUntil = Date.distantPast
-    private let travel: CGFloat = 132
+    let progress: CGFloat
+    let scrollToTop: () -> Void
     @ViewBuilder let header: (CGFloat, @escaping () -> Void) -> Header
 
     func body(content: Content) -> some View {
         content
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                    .updating($dragActive) { _, active, _ in active = true }
-                    .onChanged { value in
-                        let y = value.translation.height
-                        if lastTranslation == nil {
-                            guard abs(y) > abs(value.translation.width) * 1.35 else { return }
-                            lastTranslation = 0
-                            gestureProgress = progress
-                        }
-                        guard let last = lastTranslation else { return }
-                        gestureProgress = min(1, max(0, gestureProgress - (y - last) / travel))
-                        lastTranslation = y
-                        if !reduceMotion {
-                            if Date() < settlingUntil {
-                                // Retarget an in-flight settle rather than jumping to its endpoint.
-                                withAnimation(.interactiveSpring(response: 0.15, dampingFraction: 1, blendDuration: 0)) {
-                                    progress = gestureProgress
-                                }
-                            } else {
-                                // During the drag, geometry follows immediately. Do
-                                // not animate every scroll inset update or its text.
-                                var transaction = Transaction(animation: nil)
-                                transaction.disablesAnimations = true
-                                withTransaction(transaction) { progress = gestureProgress }
-                            }
-                        }
+            .overlay(alignment: .top) {
+                header(progress) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.34)) {
+                        scrollToTop()
                     }
-                    .onEnded { value in
-                        guard lastTranslation != nil else { return }
-                        let projected = gestureProgress - (value.predictedEndTranslation.height - value.translation.height) / travel * 0.35
-                        lastTranslation = nil
-                        settle(projected >= 0.5 ? 1 : 0)
-                    }
-            )
-            .onChange(of: dragActive) { active in
-                guard !active else { return }
-                // A cancelled drag snaps to its nearest endpoint. Normal
-                // onEnded clears the marker before this deferred check.
-                DispatchQueue.main.async {
-                    guard lastTranslation != nil else { return }
-                    lastTranslation = nil
-                    settle(gestureProgress >= 0.5 ? 1 : 0)
                 }
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                header(progress) { settle(0) }
+                .transaction { $0.animation = nil }
                     .padding(.horizontal, 14)
                     .padding(.top, 2)
                     .padding(.bottom, 7)
                     .background(alignment: .top) {
-                        // The lower edge is 26pt inside the instrument's top
-                        // region, following the marked line. This is behind the
-                        // floating instrument AND the top controls, never over
-                        // their labels or live canvas.
+                        // Begin the transition from clear content just below
+                        // the visible instrument footer. Follow its actual
+                        // projected height during folding, not a fixed offset
+                        // from the top. Keep the material behind the instrument
+                        // and its controls so their text stays sharp.
                         GeometryReader { proxy in
                             let top = max(0, proxy.frame(in: .global).minY)
-                            let depth: CGFloat = 26
+                            let depth = proxy.size.height + 4
                             let height = max(1, top + depth)
                             let fadeStart = max(0, (height - 56) / height)
                             let fadeMiddle = max(fadeStart, (height - 22) / height)
@@ -2005,13 +2116,7 @@ private struct HomeInstrumentCollapse<Header: View>: ViewModifier {
             }
     }
 
-    private func settle(_ target: CGFloat) {
-        gestureProgress = target
-        settlingUntil = reduceMotion ? .distantPast : Date().addingTimeInterval(0.35)
-        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 1, blendDuration: 0)) {
-            progress = target
-        }
-    }
+
 }
 
 // MARK: - Preview canvas

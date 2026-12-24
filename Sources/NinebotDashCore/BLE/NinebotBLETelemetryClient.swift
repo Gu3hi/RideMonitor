@@ -1,4 +1,4 @@
-// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
+// Modified 2026-12-22 and 2026-12-24 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -267,6 +267,7 @@ public final class NinebotBLETelemetryClient {
     private var lastGearPollUptime: TimeInterval = 0
     private var lastGearChangeUptime: TimeInterval = 0
     private var lastKnownSpeedKmh: Double = 0
+    private var requestedGearPollingMode: NinebotGearPollingMode = .off
     private var gearPollingMode: NinebotGearPollingMode = .off
     private var lastLoggedGearRaw: Int?
 
@@ -288,29 +289,36 @@ public final class NinebotBLETelemetryClient {
         return themeCapabilities.requiresNinebotBLE ? .fast : .standard
     }
 
-    /// Configures demand-driven read-only polling of factory gear (`DIS 0x01:0x09`).
-    /// When `.off` (default), `.gear` consumes zero BLE airtime and clears cached gear telemetry
-    /// while preserving unsupported-scooter cooldowns across theme switches.
+    /// Configures display/diagnostic gear demand. Recording independently
+    /// keeps the same read-only register at standard cadence.
     public func setGearPollingMode(_ mode: NinebotGearPollingMode) {
         queue.async { [weak self] in
-            guard let self, self.gearPollingMode != mode else { return }
-            let previousMode = self.gearPollingMode
-            self.gearPollingMode = mode
-            if mode == .off {
-                self.lastGearPollUptime = 0
-                self.lastGearChangeUptime = 0
-                self.lastLoggedGearRaw = nil
-                let updated = self.stateLock.withLock { () -> VehicleBLETelemetry in
-                    self._telemetry.clearField(.gear)
-                    return self._telemetry
-                }
-                self.onTelemetryUpdated?(updated)
-            } else if previousMode == .off {
-                self.lastGearPollUptime = 0
-                self.lastGearChangeUptime = 0
-                if self.externalControllerYieldMode && !self.backgroundStandbyMode && self.userWantsConnection && self.session?.isAuthenticated == true && self.inFlight == nil {
-                    self.scheduleNextPollOnQueue(delayOverride: self.timing.pollIntervalSec)
-                }
+            guard let self else { return }
+            self.requestedGearPollingMode = mode
+            self.reconcileGearPollingModeOnQueue()
+        }
+    }
+
+    private func reconcileGearPollingModeOnQueue() {
+        let mode: NinebotGearPollingMode = rideRecordingDemand && requestedGearPollingMode == .off
+            ? .standard : requestedGearPollingMode
+        guard gearPollingMode != mode else { return }
+        let previousMode = gearPollingMode
+        gearPollingMode = mode
+        if mode == .off {
+            lastGearPollUptime = 0
+            lastGearChangeUptime = 0
+            lastLoggedGearRaw = nil
+            let updated = stateLock.withLock { () -> VehicleBLETelemetry in
+                _telemetry.clearField(.gear)
+                return _telemetry
+            }
+            onTelemetryUpdated?(updated)
+        } else if previousMode == .off {
+            lastGearPollUptime = 0
+            lastGearChangeUptime = 0
+            if externalControllerYieldMode && !backgroundStandbyMode && userWantsConnection && session?.isAuthenticated == true && inFlight == nil {
+                scheduleNextPollOnQueue(delayOverride: timing.pollIntervalSec)
             }
         }
     }
@@ -363,6 +371,7 @@ public final class NinebotBLETelemetryClient {
         queue.async { [weak self] in
             guard let self, self.rideRecordingDemand != enabled else { return }
             self.rideRecordingDemand = enabled
+            self.reconcileGearPollingModeOnQueue()
             self.recordingYieldStep = 0
             self.recordingYieldMetadataIndex = 0
             self.recordingYieldOverlayStep = 0
@@ -2232,6 +2241,17 @@ public final class NinebotBLETelemetryClient {
         return max(timing.pollIntervalSec, min(baseYieldInterval, target))
     }
 
+    private func recordingIgnitionFieldIfDue(now: TimeInterval) -> NinebotTelemetryField? {
+        guard rideRecordingDemand else { return nil }
+        let (received, disSupported) = stateLock.withLock {
+            (_telemetry.effectiveVehiclePowerUpdatedUptime, _telemetry.disStatusSupported)
+        }
+        guard received.map({ now - $0 >= 4 }) ?? true else { return nil }
+        if isFieldReadyOnQueue(.disStatus, now: now) { return .disStatus }
+        if !disSupported && isFieldReadyOnQueue(.mainPower, now: now) { return .mainPower }
+        return nil
+    }
+
     private func selectNextField(now: TimeInterval) -> NinebotTelemetryField? {
         func isReady(_ field: NinebotTelemetryField) -> Bool {
             isFieldReadyOnQueue(field, now: now)
@@ -2271,6 +2291,10 @@ public final class NinebotBLETelemetryClient {
             recordingYieldStep &+= 1
             if slot == 0 && isReady(.speed) { return .speed }
             if slot == 1 && isReady(.power) { return .power }
+            // The stop gate needs two independent ignition receipts within 12s.
+            // Reserve metadata turns for fresh ignition every ~4–6s; a full
+            // round-robin with gear and NOS otherwise exceeds that window.
+            if slot == 2, let ignition = recordingIgnitionFieldIfDue(now: now) { return ignition }
             if slot == 3 {
                 let overlayOrder: [NinebotTelemetryField] = recordingYieldOverlayStep % 2 == 0 ? [.gear, .nos] : [.nos, .gear]
                 recordingYieldOverlayStep &+= 1
@@ -2381,6 +2405,10 @@ public final class NinebotBLETelemetryClient {
         // Reserve one low-frequency turn after six high-frequency reads (~14% share) so all slow
         // registers (battery, voltage, range, trip, lock state) stay fresh even on 5-7 Hz BLE links.
         if pollsSinceLastLowFreq >= 6 {
+            if let ignition = recordingIgnitionFieldIfDue(now: now) {
+                pollsSinceLastLowFreq = 0
+                return ignition
+            }
             // Fast-track remaining voltage fallback probe candidates without starving speed/power
             if lockedVoltageCandidateIndex == nil && voltageProbeIndex > 0 && isReady(.voltage) {
                 pollsSinceLastLowFreq = 0

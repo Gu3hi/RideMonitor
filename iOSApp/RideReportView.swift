@@ -1,4 +1,4 @@
-// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
+// Modified 2026-12-22 and 2026-12-24 for RideMonitor, an unofficial derivative of NinebotDash.
 import SwiftUI
 import Charts
 import UserNotifications
@@ -209,7 +209,7 @@ final class RideRecorder: ObservableObject {
             (.vehicleGear, data.gearRaw.map(Double.init), stamp(data.lastGearUpdatedUptime)),
             (.vehicleNOS, data.nosPercent.map(Double.init), stamp(data.lastNosUpdatedUptime)),
             (.vehicleNOSOpen, Self.flag(data.nosOpen), stamp(data.lastNosUpdatedUptime)),
-            (.vehiclePowered, Self.flag(data.effectiveVehiclePoweredOn), stamp(data.lastPowerStateUpdatedUptime)),
+            (.vehiclePowered, Self.flag(data.effectiveVehiclePoweredOn), stamp(data.effectiveVehiclePowerUpdatedUptime)),
             (.frontPressure, data.tirePressure.isSamplePreview ? nil : data.tirePressure.frontPressureBar, stamp(data.lastTireUpdatedUptime)),
             (.rearPressure, data.tirePressure.isSamplePreview ? nil : data.tirePressure.rearPressureBar, stamp(data.lastTireUpdatedUptime)),
             (.frontTireTemp, data.tirePressure.isSamplePreview ? nil : RideReportData.tireTemperature(data.tirePressure.frontTemperatureC, pressure: data.tirePressure.frontPressureBar), stamp(data.lastTireUpdatedUptime)),

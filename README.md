@@ -4,7 +4,7 @@
   <p>独立的 iOS 骑行仪表、设备监测与过程报告工具</p>
 </div>
 
-> **非官方衍生项目**。基于 [NinebotDash v1.7.2](https://github.com/zyfzsi/NinebotDash)（原作者 Fancy / zyfzsi，基线 `890416a`），2026-12-22 修改。与原作者、车辆及硬件厂商没有隶属关系或背书。本仓库发布的是源码，不是 NinebotDash 的官方安装包。
+> **非官方衍生项目**。基于 [NinebotDash v1.7.2](https://github.com/zyfzsi/NinebotDash)（原作者 Fancy / zyfzsi，基线 `890416a`），2026-12-22、2026-12-24 修改。与原作者、车辆及硬件厂商没有隶属关系或背书。本仓库发布 RideMonitor 源码及独立的未签名 IPA，均非 NinebotDash 官方安装包。
 
 ## 功能
 
@@ -18,7 +18,7 @@
 ## 安装与构建
 
 - 当前开发目标为 iOS（Bundle ID `com.gushi.ridemonitor`）。使用 Xcode 打开 `NinebotDash.xcodeproj`，选择 `NinebotDash` scheme，配置自己的签名后构建。
-- 本次公开源码对应 iOS 1.7.2 Build 51 的功能代码；公开版仅额外做了文档、署名和身份区分，不内含 IPA 或签名材料。
+- 当前公开源码对应 iOS 1.7.2 Build 55。未签名 IPA 在 [GitHub Releases](https://github.com/Gu3hi/RideMonitor/releases) 免费提供；需自行使用合法签名或兼容安装方式，未附带签名材料。
 - Android 代码保留为上游参考（独立 applicationId），本项目新增功能未移植至 Android，也未验证 Android 构建。不发布 Android 安装包。
 - 构建工作流保存在 `docs/upstream-workflows/` 供参考，本仓库不自动上传发布包。
 
@@ -36,7 +36,8 @@
 - `sh Tools/verify-device-monitor.sh`
 - `sh Tools/verify-ride-report.sh`
 - `python3 Tools/verify-ride-report-ui.py /tmp/ride-report-qa` 创建独立模拟器 QA 工程。
-- Build 51：图表分组及局部时间窗、控制器接管后原车遥测保留。已通过 4 项定向蓝牙测试和 3 项模拟器界面测试；新版本长时间锁屏及实际设备并行连接待真机复验。
+- Build 51：图表分组及局部时间窗、控制器接管后原车遥测保留。已通过 4 项定向蓝牙测试和 3 项模拟器界面测试。
+- Build 55：3D 仪表与列表连续联动、边缘渲染稳定化，取消全屏按钮，直接点击完整或收起仪表进入全屏。深浅色模拟器两项完整回归通过；真机视觉、长时间锁屏及实际设备并行连接待复验。
 
 ## 许可与署名
 

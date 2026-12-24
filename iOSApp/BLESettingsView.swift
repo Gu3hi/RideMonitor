@@ -1,4 +1,4 @@
-// Modified 2026-12-22 for RideMonitor, an unofficial derivative of NinebotDash.
+// Modified 2026-12-22 and 2026-12-24 for RideMonitor, an unofficial derivative of NinebotDash.
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
@@ -1086,7 +1086,7 @@ struct VehicleProximityCalibrationView: View {
                 }
                 GroupCard {
                     SwitchRow(title: "自动连接已配置设备",
-                              subtitle: "靠近时连接原车与保护板；上电后连接已配置的控制器。",
+                              subtitle: "打开 App 直连已配对车辆；后台靠近按校准判定，上电后连接控制器。",
                               icon: "bolt.circle", tint: DS.accentText, isOn: $controller.autoConnectSavedDevices)
                     if controller.matchingProximityProfile != nil {
                         RowDivider()
@@ -1094,7 +1094,7 @@ struct VehicleProximityCalibrationView: View {
                                 showChevron: false, action: { controller.resetProximityCalibration() })
                     }
                 }
-                Text("信号会受车身、墙壁和握持方向影响，并非精确测距。App 被系统挂起或强制退出时，不能保证后台扫描；靠近后打开 App 可继续识别。")
+                Text("信号会受车身、墙壁和握持方向影响，并非精确测距。App 被系统挂起或强制退出时，不能保证后台扫描；打开 App 直接连接已配对车辆。")
                     .font(.footnote).foregroundStyle(DS.textSecondary)
             }.padding(16)
         }
